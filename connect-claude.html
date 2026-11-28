@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Claude · Margyn</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --canvas:#FAFAF8; --card:#FFFFFF; --border:#E4E1DA; --border-soft:#ECEAE4;
+    --ink:#14181F; --ink-2:#5B6472; --ink-3:#8B93A0;
+    --emerald:#0E8F5C; --emerald-deep:#0A6E46; --emerald-wash:#E7F4EE;
+    --neg:#B3432E; --neg-wash:#F8ECE9;
+    --mono:'IBM Plex Mono', ui-monospace, monospace;
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  body{ background:var(--canvas); color:var(--ink); font-family:'Manrope', system-ui, sans-serif; font-weight:500; line-height:1.55; -webkit-font-smoothing:antialiased; min-height:100vh; display:flex; flex-direction:column; align-items:center; padding:48px 16px; }
+  .brand{ display:flex; align-items:center; gap:10px; font-weight:700; font-size:18px; margin-bottom:28px; }
+  .brand i{ width:26px; height:26px; border-radius:7px; background:var(--emerald); display:inline-block; }
+  .card{ width:100%; max-width:460px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:28px; box-shadow:0 12px 32px rgba(20,24,31,.08); }
+  h1{ font-size:21px; font-weight:600; line-height:1.3; margin-bottom:8px; }
+  p{ color:var(--ink-2); font-size:14.5px; }
+  .list{ list-style:none; margin:18px 0; border-top:1px solid var(--border-soft); }
+  .list li{ padding:10px 0; border-bottom:1px solid var(--border-soft); font-size:14px; display:flex; gap:10px; }
+  .list li b{ font-weight:600; min-width:16px; color:var(--emerald); }
+  label{ display:block; font-size:13px; font-weight:600; margin:14px 0 6px; }
+  input, select{ width:100%; font:inherit; font-size:15px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:#fff; color:var(--ink); }
+  .row{ display:flex; gap:10px; margin-top:20px; }
+  button{ font:inherit; font-weight:600; font-size:15px; border-radius:10px; padding:11px 16px; cursor:pointer; border:1px solid var(--border); background:#fff; color:var(--ink); flex:1; }
+  button.go{ background:var(--emerald); border-color:var(--emerald); color:#fff; }
+  button.go:hover{ background:var(--emerald-deep); }
+  button:disabled{ opacity:.55; cursor:default; }
+  button:focus-visible, input:focus-visible, select:focus-visible{ outline:2px solid var(--emerald); outline-offset:2px; }
+  .err{ background:var(--neg-wash); color:var(--neg); border-radius:10px; padding:10px 12px; font-size:14px; margin-top:14px; display:none; }
+  .note{ font-size:12.5px; color:var(--ink-3); margin-top:16px; }
+  .addr{ font-family:var(--mono); font-size:13.5px; background:var(--emerald-wash); color:var(--emerald-deep); padding:10px 12px; border-radius:10px; margin:12px 0; word-break:break-all; }
+  .conn{ display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--border-soft); font-size:14px; }
+  .conn small{ display:block; color:var(--ink-3); font-size:12.5px; }
+  .conn button{ flex:none; padding:6px 12px; font-size:13px; }
+  .or{ text-align:center; color:var(--ink-3); font-size:12.5px; margin:14px 0 0; }
+  [hidden]{ display:none !important; }
+</style>
+</head>
+<body>
+  <div class="brand"><i aria-hidden="true"></i>Margyn</div>
+
+  <main class="card" id="card">
+    <p id="loading">Loading…</p>
+
+    <!-- Not signed in -->
+    <section id="signin" hidden>
+      <h1>Sign in to Margyn</h1>
+      <p id="signinWhy">Sign in with your Margyn login to connect Claude.</p>
+      <label for="em">Email</label>
+      <input id="em" type="email" autocomplete="email">
+      <label for="pw">Password</label>
+      <input id="pw" type="password" autocomplete="current-password">
+      <div class="row"><button class="go" id="signinBtn">Sign in</button></div>
+      <p class="or">or</p>
+      <div class="row" style="margin-top:10px"><button id="googleBtn">Continue with Google</button></div>
+    </section>
+
+    <!-- Asking to connect -->
+    <section id="ask" hidden>
+      <h1><span id="appName">Claude</span> wants to use Margyn</h1>
+      <p>Signed in as <b id="who"></b>.</p>
+      <ul class="list">
+        <li><b>✓</b>See everything you can ask Margyn: sales, profit, cash, forecast, who owes what, products, Pulse Score and your books health check, so Claude can answer and make reports, decks and sheets.</li>
+        <li><b>✓</b>Do what you could do in Margyn, like reminding a customer on WhatsApp or approving an import, only after Claude shows you exactly what will happen and you say yes.</li>
+        <li><b>✓</b>Follows your access: if your role can't see cash or can't approve, Claude can't either.</li>
+      </ul>
+      <div id="acctWrap" hidden>
+        <label for="acct">Which business?</label>
+        <select id="acct"></select>
+      </div>
+      <div class="row">
+        <button id="denyBtn">Cancel</button>
+        <button class="go" id="allowBtn">Allow</button>
+      </div>
+      <p class="note">You'll go back to <span id="returnsTo"></span>. Remove the connection any time on this page.</p>
+    </section>
+
+    <!-- No request: how to connect + what's connected -->
+    <section id="manage" hidden>
+      <h1>Use Margyn inside Claude</h1>
+      <p>Ask Claude about your sales, cash, dues and margins, get board packs, MIS sheets and investor updates made from your own books, and have it remind customers when you say yes.</p>
+      <ul class="list">
+        <li><b>1</b>In Claude, open Settings → Connectors → Add custom connector.</li>
+        <li><b>2</b>Name it Margyn and paste this address:</li>
+      </ul>
+      <div class="addr" id="mcpAddr">https://www.margynlabs.com/mcp</div>
+      <ul class="list" style="margin-top:0;border-top:0">
+        <li><b>3</b>Click Connect, sign in here, and click Allow.</li>
+      </ul>
+      <div id="connWrap" hidden>
+        <label>Connected now</label>
+        <div id="conns"></div>
+      </div>
+    </section>
+
+    <div class="err" id="err" role="alert"></div>
+  </main>
+
+<script src="/supabase.js"></script>
+<script>
+(function(){
+  const SUPABASE_URL = 'https://lmegnxrixlrvyodqfthn.supabase.co';
+  const SUPABASE_ANON_KEY = 'sb_publishable_TcTCDSECsRxbDVXAnI893w_3BJC0Kgh';
+  const $ = (id) => document.getElementById(id);
+  const q = new URLSearchParams(location.search);
+  const req = {
+    client_id: q.get('client_id') || '', redirect_uri: q.get('redirect_uri') || '', state: q.get('state') || '',
+    code_challenge: q.get('code_challenge') || '', code_challenge_method: q.get('code_challenge_method') || ''
+  };
+  const asking = !!req.client_id;
+  let sb, session;
+
+  function show(id){ ['loading','signin','ask','manage'].forEach((s) => { $(s).hidden = s !== id; }); }
+  function fail(msg){ const e = $('err'); e.textContent = msg; e.style.display = 'block'; }
+  function clearErr(){ $('err').style.display = 'none'; }
+  function api(path, opts){
+    opts = opts || {};
+    const h = Object.assign({ 'Authorization': 'Bearer ' + (session && session.access_token) }, opts.body ? { 'Content-Type': 'application/json' } : {}, opts.headers || {});
+    return fetch(path, { method: opts.body ? 'POST' : 'GET', headers: h, body: opts.body ? JSON.stringify(opts.body) : undefined })
+      .then((r) => r.json().catch(() => ({})).then((j) => { if(!r.ok) throw new Error(j.error_description || j.error || ('Something went wrong (' + r.status + ').')); return j; }));
+  }
+
+  async function start(){
+    $('mcpAddr').textContent = location.origin.replace('://margynlabs.com', '://www.margynlabs.com') + '/mcp';
+    if(asking){
+      if(q.get('response_type') && q.get('response_type') !== 'code') { show('ask'); $('ask').hidden = true; return fail('This app asked to sign in in a way Margyn doesn\'t support. Start again from Claude.'); }
+      try {
+        const info = await fetch('/api/ask-margyn?action=oauth-client&client_id=' + encodeURIComponent(req.client_id) + '&redirect_uri=' + encodeURIComponent(req.redirect_uri)).then((r) => r.json());
+        if(!info.ok) { $('loading').hidden = true; return fail(info.error || 'This sign-in link is broken. Start again from Claude.'); }
+        $('appName').textContent = info.name;
+        $('returnsTo').textContent = info.returns_to;
+      } catch(e){ $('loading').hidden = true; return fail('Couldn\'t reach Margyn. Check your internet and reload.'); }
+    }
+    sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    session = (await sb.auth.getSession()).data.session;
+    if(!session){
+      $('signinWhy').textContent = asking ? 'Sign in with your Margyn login, then choose what Claude may read.' : 'Sign in to see which Claude connections can read your books.';
+      return show('signin');
+    }
+    return asking ? showAsk() : showManage();
+  }
+
+  async function showAsk(){
+    $('who').textContent = (session.user && session.user.email) || 'you';
+    try {
+      const me = await api('/api/ops?action=team-whoami');
+      const opts = [];
+      if(me.own_account) opts.push({ id: '', label: me.own_account.company_name || 'My business' });
+      (me.memberships || []).forEach((m) => opts.push({ id: m.account_id, label: (m.company_name || 'A business') + ' (' + (m.role_label || m.role) + ')' }));
+      if(opts.length > 1){
+        $('acct').innerHTML = '';
+        opts.forEach((o) => { const el = document.createElement('option'); el.value = o.id; el.textContent = o.label; $('acct').appendChild(el); });
+        $('acctWrap').hidden = false;
+      } else if(opts.length === 1 && opts[0].id){
+        $('acct').innerHTML = '<option></option>'; $('acct').options[0].value = opts[0].id;
+      }
+    } catch(e){ /* only their own business: Allow still works */ }
+    show('ask');
+  }
+
+  async function decide(deny){
+    clearErr();
+    $('allowBtn').disabled = $('denyBtn').disabled = true;
+    try {
+      const acct = $('acct').value || '';
+      const out = await api('/api/ask-margyn?action=oauth-approve', { body: Object.assign({}, req, deny ? { deny: true } : {}), headers: acct ? { 'X-Margyn-Account': acct } : {} });
+      location.replace(out.redirect);
+    } catch(e){
+      fail(e.message);
+      $('allowBtn').disabled = $('denyBtn').disabled = false;
+    }
+  }
+
+  async function showManage(){
+    show('manage');
+    try {
+      const out = await api('/api/ask-margyn?action=mcp-connections');
+      const list = out.connections || [];
+      if(!list.length) return;
+      $('conns').innerHTML = '';
+      list.forEach((c) => {
+        const row = document.createElement('div'); row.className = 'conn';
+        const t = document.createElement('div');
+        t.textContent = c.client_name || 'Claude';
+        const s = document.createElement('small');
+        s.textContent = 'Connected ' + new Date(c.created_at).toLocaleDateString('en-IN', { day:'numeric', month:'short', year:'numeric' })
+          + (c.last_used_at ? ' · last used ' + new Date(c.last_used_at).toLocaleDateString('en-IN', { day:'numeric', month:'short' }) : ' · not used yet');
+        t.appendChild(s);
+        const b = document.createElement('button'); b.textContent = 'Remove';
+        b.onclick = async () => { b.disabled = true; try { await api('/api/ask-margyn?action=mcp-connections', { body: { op: 'remove', id: c.id } }); row.remove(); } catch(e){ fail(e.message); b.disabled = false; } };
+        row.appendChild(t); row.appendChild(b); $('conns').appendChild(row);
+      });
+      $('connWrap').hidden = false;
+    } catch(e){ /* nothing connected yet, or the table isn't there yet */ }
+  }
+
+  $('signinBtn').onclick = async () => {
+    clearErr();
+    const { error } = await sb.auth.signInWithPassword({ email: $('em').value.trim(), password: $('pw').value });
+    if(error) return fail(error.message);
+    session = (await sb.auth.getSession()).data.session;
+    return asking ? showAsk() : showManage();
+  };
+  $('pw').addEventListener('keydown', (e) => { if(e.key === 'Enter') $('signinBtn').click(); });
+  $('googleBtn').onclick = () => sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.href } });
+  $('allowBtn').onclick = () => decide(false);
+  $('denyBtn').onclick = () => decide(true);
+
+  start().catch((e) => { $('loading').hidden = true; fail('Something went wrong. Reload the page.'); console.error(e); });
+})();
+</script>
+</body>
+</html>

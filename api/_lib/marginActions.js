@@ -431,6 +431,8 @@ function userError(message) {
 
 async function executeAction(action, userId, actor) {
   const { type, targetId, targetKind, payload } = action;
+  // Where it was confirmed, for the notes below (the Claude connector uses this pipeline too, 2026-11-28).
+  const via = actor && actor.channel === 'claude' ? 'Claude' : 'WhatsApp';
 
   if (type === 'approve_suggestion' || type === 'reject_suggestion') {
     const rows = await selectRows('import_suggestions', `select=*&id=eq.${targetId}&user_id=eq.${userId}&limit=1`);
@@ -443,7 +445,7 @@ async function executeAction(action, userId, actor) {
       if (recvRows.length) await insertRows('receivables', recvRows);
       if (payRows.length) await insertRows('payables', payRows);
       if (recvRows.length || payRows.length) {
-        await logEvent(actor, [{ user_id: userId, entity_type: recvRows.length ? 'receivable' : 'payable', event: 'imported', source: 'upload', note: (recvRows.length + payRows.length) + ' item(s) imported via WhatsApp' }]);
+        await logEvent(actor, [{ user_id: userId, entity_type: recvRows.length ? 'receivable' : 'payable', event: 'imported', source: 'upload', note: (recvRows.length + payRows.length) + ' item(s) imported via ' + via }]);
       }
     }
     await updateRows('import_suggestions', `id=eq.${sug.id}`, { status: type === 'approve_suggestion' ? 'approved' : 'rejected', decided_at: new Date().toISOString() });
@@ -485,7 +487,7 @@ async function executeAction(action, userId, actor) {
     const r = rows[0];
     const settledKind = table === 'payables' ? 'paid' : 'received';
     await updateRows(table, `id=eq.${r.id}`, { status: 'settled', settled_at: new Date().toISOString(), settled_amount: r.amount, settled_kind: settledKind });
-    await logEvent(actor, [{ user_id: userId, entity_type: table === 'payables' ? 'payable' : 'receivable', entity_id: r.id, event: 'settled', party_name: r.party_name, amount: r.amount, source: r.source || 'manual', note: 'marked ' + settledKind + ' via WhatsApp' }]);
+    await logEvent(actor, [{ user_id: userId, entity_type: table === 'payables' ? 'payable' : 'receivable', entity_id: r.id, event: 'settled', party_name: r.party_name, amount: r.amount, source: r.source || 'manual', note: 'marked ' + settledKind + ' via ' + via }]);
     return;
   }
 
@@ -493,12 +495,12 @@ async function executeAction(action, userId, actor) {
     const p = payload || {};
     const table = targetKind === 'payable' ? 'payables' : 'receivables';
     await insertRows(table, [{ user_id: userId, party_name: p.party || 'Unknown', amount: Number(p.amount) || 0, due_date: p.due_date || null, status: 'open', source: 'manual' }]);
-    await logEvent(actor, [{ user_id: userId, entity_type: table === 'payables' ? 'payable' : 'receivable', event: 'created', party_name: p.party, amount: p.amount, source: 'manual', note: 'logged via WhatsApp' }]);
+    await logEvent(actor, [{ user_id: userId, entity_type: table === 'payables' ? 'payable' : 'receivable', event: 'created', party_name: p.party, amount: p.amount, source: 'manual', note: 'logged via ' + via }]);
     return;
   }
 
   if (type === 'stop_chasing_party') {
-    await updateRows('whatsapp_chase_targets', `id=eq.${targetId}&user_id=eq.${userId}`, { state: 'stopped', resolution: 'Stopped via WhatsApp.', next_chase_at: null });
+    await updateRows('whatsapp_chase_targets', `id=eq.${targetId}&user_id=eq.${userId}`, { state: 'stopped', resolution: 'Stopped via ' + via + '.', next_chase_at: null });
     return;
   }
 
@@ -506,7 +508,7 @@ async function executeAction(action, userId, actor) {
     const rows = await selectRows('whatsapp_chase_targets', `select=*&id=eq.${targetId}&user_id=eq.${userId}&limit=1`);
     if (!rows.length) throw new Error('Chase target not found');
     const t = rows[0];
-    await updateRows('whatsapp_chase_targets', `id=eq.${t.id}`, { state: 'resolved_paid', resolution: 'Marked paid via WhatsApp.', resolved_at: new Date().toISOString(), next_chase_at: null });
+    await updateRows('whatsapp_chase_targets', `id=eq.${t.id}`, { state: 'resolved_paid', resolution: 'Marked paid via ' + via + '.', resolved_at: new Date().toISOString(), next_chase_at: null });
     if (t.receivable_id) {
       await updateRows('receivables', `id=eq.${t.receivable_id}`, { status: 'settled', settled_at: new Date().toISOString(), settled_amount: t.amount, settled_kind: 'received' }).catch(() => {});
     }
