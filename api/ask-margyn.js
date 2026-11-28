@@ -25,6 +25,7 @@ import watchPkg from './_lib/margynWatch.js';
 import jevNavPkg from './_lib/jevNav.js';
 import jevRouterPkg from './_lib/jevRouter.js';
 import crypto from 'crypto';
+import mcpServerPkg from './_lib/mcpServer.js';
 
 const { callClaude, callClaudeStream, effortFor, escalate, supportsEffort } = claudePkg;
 const { topicsOf, isQuestion, looksUnanswered } = topicsPkg;
@@ -65,6 +66,8 @@ async function overDailyCap(userId, authId) {
 }
 
 export default async function handler(req, res) {
+  // Margyn as a Claude connector (MCP + its sign-in), routed here to stay at 12 functions: _lib/mcpServer.js.
+  if (req.query && mcpServerPkg.handles(req.query.action)) return mcpServerPkg.handle(req, res);
   // Everything here is a POST, except reading Margyn Watch's status for the Conversations hub.
   const isWatchRead = req.method === 'GET' && req.query && (req.query.action === 'watch' || req.query.action === 'nav');
   if (req.method !== 'POST' && !isWatchRead) {

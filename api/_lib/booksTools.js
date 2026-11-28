@@ -268,4 +268,4 @@ const STEP_LABELS = {
   how_its_calculated: 'Looked up how that is worked out'
 };
 
-module.exports = { TOOLS, has, exec, allowed, realtimeDefs, STEP_LABELS, contextFor };
+module.exports = { TOOLS, has, exec, allowed, realtimeDefs, STEP_LABELS, contextFor, forecastFor };

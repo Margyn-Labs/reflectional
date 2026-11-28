@@ -16,6 +16,13 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-11-28-margyn-in-claude', date:'28 Nov 2026', title:'Use Margyn inside Claude',
+    items:[
+      { t:'Add Margyn to Claude', what:'If you use Claude (claude.ai or the Claude app), you can now add Margyn as a connector. Ask Claude anything about your sales, cash, dues, margins, forecast or Pulse Score; have it make a board pack in PowerPoint, an MIS in Excel or an investor update from your own books; and have it remind customers or approve imports. Claude always shows you exactly what it will do and waits for your yes. Team members get only what their role allows. Remove the connection any time on the same page.',
+        how:'In Claude, open <b>Settings → Connectors → Add custom connector</b>, paste <b>https://www.margynlabs.com/mcp</b>, click Connect, sign in to Margyn and click <b>Allow</b>.' }
+    ]
+  },
+  {
     id:'2026-11-24-short-questions-answered', date:'24 Nov 2026', title:'Short questions get a straight answer on WhatsApp',
     items:[
       { t:'Reply with a few words, get the answer', what:'On Zoho Books and Odoo businesses, a short reply to Margyn’s update on WhatsApp, like “collections this month” or “late customers”, now gets its own fresh answer from your books, instead of the full update first. Tapping See details or replying “yes” still brings the full update.',

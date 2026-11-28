@@ -1,7 +1,15 @@
 {
   "rewrites": [
     { "source": "/api/waitlist", "destination": "/api/ops?action=waitlist" },
-    { "source": "/preview", "destination": "/preview.html" }
+    { "source": "/preview", "destination": "/preview.html" },
+    { "source": "/mcp", "destination": "/api/ask-margyn?action=mcp" },
+    { "source": "/.well-known/oauth-protected-resource", "destination": "/api/ask-margyn?action=oauth-resource" },
+    { "source": "/.well-known/oauth-protected-resource/mcp", "destination": "/api/ask-margyn?action=oauth-resource" },
+    { "source": "/.well-known/oauth-authorization-server", "destination": "/api/ask-margyn?action=oauth-meta" },
+    { "source": "/.well-known/oauth-authorization-server/mcp", "destination": "/api/ask-margyn?action=oauth-meta" },
+    { "source": "/oauth/register", "destination": "/api/ask-margyn?action=oauth-register" },
+    { "source": "/oauth/token", "destination": "/api/ask-margyn?action=oauth-token" },
+    { "source": "/oauth/authorize", "destination": "/connect-claude.html" }
   ],
   "crons": [
     {
