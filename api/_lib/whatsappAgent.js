@@ -160,6 +160,16 @@ const TOOLS = [
     }
   },
   {
+    name: 'set_my_updates',
+    description:
+      "Turn Margyn's scheduled WhatsApp updates (morning update, evening wrap, the short updates in between) off or on for the person texting. Call it whenever they say in ANY words that they don't want these messages (\"stop sending me updates\", \"too many messages\", \"bas karo\", \"unsubscribe\", \"mute this\") or want them back. It changes only their own updates; questions they send still get answered. After calling it, confirm in one short line using the reply it gives.",
+    input_schema: {
+      type: 'object',
+      properties: { on: { type: 'boolean', description: 'false = stop the updates, true = start them again' } },
+      required: ['on']
+    }
+  },
+  {
     name: 'route_message',
     description:
       "Forward the sender's message to a stakeholder over WhatsApp when it's really meant for someone else (customer chasing payment -> AR, vendor/bill query -> AP, otherwise -> owner). Only sends a text message; it does not and cannot action anything financial. After calling this, tell the sender you've passed it on and to whom.",
@@ -216,6 +226,17 @@ async function runConversation({ profileId, fromPhone, sender, canAct = true, te
     return;
   }
 
+  // Stop / start the scheduled updates, in the person's own words (5 Dec 2026: Yash wrote "Stop sending me updates
+  // from now on", only the exact STOP ALERTS worked, and six more updates went out). A clear request is handled here,
+  // before anything else (no saved update first); anything less clear reaches the model, which has set_my_updates.
+  const updatesWish = updatesIntent(cleanText);
+  if (updatesWish) {
+    const reply = await setMyUpdates({ profileId, sender, on: updatesWish === 'start' });
+    await persist({ profileId, phone: fromPhone }, 'assistant', reply, null);
+    await sendReply(fromPhone, reply);
+    return;
+  }
+
   // A short "your update is ready" template went out and this is their reply. A tap or a yes ("See details",
   // "ok", "full update") brings the saved full update and nothing more. A real question is answered on its own,
   // fresh from the books: before 23 Nov 2026 "what is my total sales for this year?" got last night's wrap first
@@ -229,31 +250,6 @@ async function runConversation({ profileId, fromPhone, sender, canAct = true, te
       if (isTapOrAck(cleanText)) return;
     }
   } catch (e) { console.error('[whatsappAgent] pending update:', e.message); }
-
-  // STOP ALERTS / START ALERTS: Margyn Watch's own opt-out and opt-in, handled without the model.
-  const stopAlerts = /^\s*(stop|pause|band karo)\s+(alerts?|updates?)\s*[.!]*\s*$/i.test(cleanText);
-  const startAlerts = /^\s*(start|resume)\s+(alerts?|updates?)\s*[.!]*\s*$/i.test(cleanText);
-  if (stopAlerts || startAlerts) {
-    let reply;
-    if (sender && !sender.is_primary && sender.id) {
-      // A team member: only their own morning update (People > Opening Bell), never the owner's (23 Nov 2026).
-      try {
-        await require('./margynWatch').setMemberUpdates(sender.id, startAlerts);
-        reply = stopAlerts ? 'Done. I won\'t send you the daily update any more. You can still ask me anything here, and text START ALERTS to get it again.'
-          : 'Done. I\'ll send you the morning update on the books each day. Text STOP ALERTS any time to stop.';
-      } catch (e) { reply = 'I couldn\'t change that just now. The account owner can also do it in the app under People.'; }
-    } else if (sender && !sender.is_primary) reply = 'Only the account owner can switch Margyn\'s updates on or off. They can do it by texting START ALERTS or STOP ALERTS, or in the app under Conversations.';
-    else {
-      try {
-        await require('./margynWatch').setMode(profileId, stopAlerts ? 'off' : 'on');
-        reply = stopAlerts ? 'Done. I\'ve paused my updates. You can still ask me anything here, and text START ALERTS to turn them back on.'
-          : 'Done. I\'ll text you when something in your books needs a look (a detailed update in the morning, short money updates through the day when something moves, and a wrap in the evening). Text STOP ALERTS any time to pause.';
-      } catch (e) { reply = 'I couldn\'t change that just now. You can also do it in the app under Conversations.'; }
-    }
-    await persist({ profileId, phone: fromPhone }, 'assistant', reply, null);
-    await sendReply(fromPhone, reply);
-    return;
-  }
 
   // Hard financial-intent block: never reaches Claude, never touches a tool.
   // Skipped when the message is a relay request (see isHardFinancialCommand).
@@ -316,6 +312,7 @@ async function runConversation({ profileId, fromPhone, sender, canAct = true, te
   const ctx = {
     profileId,
     inboundText: cleanText,
+    sender,
     senderLabel: sender && sender.name ? `${sender.name} (${phoneLabel})` : phoneLabel
   };
 
@@ -502,6 +499,48 @@ function senderLine(companyName, sender) {
 // Byte-identical for every business and sender so it caches; the business
 // name, who is texting and their access go in the ACCOUNT block after it
 // (see runConversation).
+/**
+ * Does this message ask to stop or restart Margyn's scheduled updates? 'stop' | 'start' | null. Pure.
+ * Only clear requests: anything about chasing or reminding a customer/supplier stays with the model and Chase.
+ */
+const UPD_NOUN = '(?:updates?|alerts?|messages?|msgs?|notifications?|texts?|briefings?|wraps?|these|this|them|it|morning (?:one|update)|evening (?:one|wrap|update)|daily (?:one|update)s?)';
+function updatesIntent(text) {
+  const t = String(text || '').toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim().replace(/[.!🙏]+$/u, '').trim();
+  if (!t || t.length > 160) return null;
+  if (/\b(remind|reminder|chase|chasing|customer|supplier|vendor|invoice|bill|payment)s?\b/.test(t)) return null;
+  if (/^(stop|unsubscribe|opt ?out|stop (it|please|now)|please stop|pause|mute|band karo|bas karo|bas|stop alerts?)$/.test(t)) return 'stop';
+  if (/^(start|resume|start alerts?|unmute|opt ?in)$/.test(t)) return 'start';
+  const stop = new RegExp(
+    "\\b(stop|pause|mute|cancel|unsubscribe(?: me)? from|turn off|switch off|no more|enough(?: of)?|don't want|do not want|dont want)\\b(?: (?:sending|send|giving))?(?: me| us)?(?: (?:any|the|your|these|those|all|daily|such))*(?: (?:daily|morning|evening|whatsapp|scheduled))* " + UPD_NOUN + '\\b').test(t)
+    || /\b(don't|do not|dont|pls don't|please don't|never) (send|message|text|ping) me\b/.test(t)
+    || /\b(mat bhejo|band karo|bhejna band|mat bhejna|bas karo)\b/.test(t)
+    || /\btoo many (updates|messages|alerts|texts|notifications)\b/.test(t)
+    || /\b(remove|take) me (off|from)\b/.test(t);
+  if (stop) return 'stop';
+  const start = new RegExp("\\b(start|resume|restart|turn on|switch on|unmute)\\b(?: (?:sending|send))?(?: me| us)?(?: (?:the|your|these|my|daily|morning|evening))* " + UPD_NOUN + '\\b').test(t)
+    || /\b(send|give) me (the |your )?(daily |morning |evening )?updates again\b/.test(t)
+    || /\bstart sending (me )?(the |your )?updates\b/.test(t);
+  return start ? 'start' : null;
+}
+/** Switch the texter's own scheduled updates off or on and say so. Owner: Margyn Watch mode; team member: their own updates only. */
+async function setMyUpdates({ profileId, sender, on }) {
+  const watch = require('./margynWatch');
+  if (sender && !sender.is_primary && sender.id) {
+    // A team member: only their own morning + evening updates (People), never the owner's (23 Nov 2026).
+    try {
+      await watch.setMemberUpdates(sender.id, on);
+      return on ? 'Done. I\'ll send you the morning update on the books each day. Tell me any time if you want it to stop.'
+        : 'Done, no more updates from me. You can still ask me anything here, and just say so if you want them back.';
+    } catch (e) { return 'I couldn\'t change that just now. The account owner can also do it in the app under People.'; }
+  }
+  if (sender && !sender.is_primary) return 'I can\'t change the updates for this number myself. The account owner can switch them off in the app under People.';
+  try {
+    await watch.setMode(profileId, on ? 'on' : 'off');
+    return on ? 'Done. I\'ll text you when something in your books needs a look (a detailed update in the morning, short money updates through the day when something moves, and a wrap in the evening). Tell me any time to stop.'
+      : 'Done, I\'ve paused my updates. You can still ask me anything here, and just say so when you want them back.';
+  } catch (e) { return 'I couldn\'t change that just now. You can also do it in the app under Conversations.'; }
+}
+
 /** A reply that just opens the saved update: a See details tap, "ok", "yes", "full update", "show me". */
 function isTapOrAck(text) {
   const t = String(text || '').trim();
@@ -538,6 +577,10 @@ VOICE:
 - No lecture endings. One concrete next step or a short question only if it helps — don't close with an advice sermon.
 - ₹ and dates the way the founder uses them (e.g. "12 Sep"), not $ or ISO dates.
 - Never ask for a full account/card number, Aadhaar, or PAN. Never coach a debt-collection script.
+
+ANSWER THE NEWEST MESSAGE:
+- Several messages in a row ("Hey", then a request): act on the newest one. Never answer only the greeting.
+- If they say in any words that they don't want the updates, or want fewer or none ("stop sending me updates", "too many messages", "bas karo"), call set_my_updates with on=false straight away and confirm in one line. Never ignore it or ask them to type a keyword. Same with on=true when they want them back.
 
 VERIFIED VS SIGNAL, in plain words:
 - Both agree: "Both Razorpay and Zoho say ₹X."
@@ -609,6 +652,7 @@ async function execTool(name, input, ctx) {
     if (name === 'get_invoice_status') return await toolGetInvoiceStatus(input, ctx);
     if (name === 'get_stakeholder') return await toolGetStakeholder(input, ctx);
     if (name === 'route_message') return await toolRouteMessage(input, ctx);
+    if (name === 'set_my_updates') return { done: true, reply: await setMyUpdates({ profileId: ctx.profileId, sender: ctx.sender, on: !!(input && input.on) }) };
     // marginActions' own read tools (list_pending_import_suggestions, etc.) —
     // propose_action itself never reaches here, it's intercepted in the loop above.
     return await marginActions.execReadTool(name, input, ctx.profileId);
@@ -1006,4 +1050,4 @@ async function persist(thread, role, content, toolCalls, waMessageId) {
   }
 }
 
-module.exports = { isTapOrAck, asksSomething, TOPIC_WORDS, runConversation, APPROVAL_REQUIRED_REPLY, isHardFinancialCommand, execTool, ALL_TOOLS, buildMessages, newerFromSameNumber };
+module.exports = { updatesIntent, setMyUpdates, isTapOrAck, asksSomething, TOPIC_WORDS, runConversation, APPROVAL_REQUIRED_REPLY, isHardFinancialCommand, execTool, ALL_TOOLS, buildMessages, newerFromSameNumber };

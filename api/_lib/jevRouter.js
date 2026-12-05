@@ -69,12 +69,18 @@ const GROUPS = {
     surfaces: ['whatsapp'],
     q: 'They want a message passed on to someone in their team, or ask who in the team handles something.',
     tools: ['get_stakeholder', 'route_message']
+  },
+  updates: {
+    surfaces: ['whatsapp'],
+    q: 'They want Margyn\'s scheduled WhatsApp updates stopped, paused, fewer, or started again.',
+    tools: ['set_my_updates']
   }
 };
 const GROUP_IDS = Object.keys(GROUPS);
 // Sent on every panel turn whatever the pick: the panel's default way to show
 // and to look at the screen are cheap and nearly always useful there.
-const CORE = { panel: ['get_screen', 'show_view', 'navigate'], chat: [], whatsapp: [] };
+// WhatsApp: "stop sending me updates" must always be possible, whatever the pick (5 Dec 2026).
+const CORE = { panel: ['get_screen', 'show_view', 'navigate'], chat: [], whatsapp: ['set_my_updates'] };
 
 function groupsFor(surface) { return GROUP_IDS.filter(g => !GROUPS[g].surfaces || GROUPS[g].surfaces.includes(surface)); }
 function surfaceOf(s) { return s === 'panel' || s === 'whatsapp' ? s : 'chat'; }
