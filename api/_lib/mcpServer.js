@@ -40,6 +40,11 @@ const CODE_MS = 3 * 60 * 1000;
 const MAX_TEXT = 120000;                         // one tool answer, in characters
 
 const TITLES = {
+  change_my_updates: 'Change my WhatsApp updates',
+  mute_update_topic: 'Leave a topic out of updates',
+  remember_this: 'Remember a preference',
+  forget_this: 'Forget a preference',
+  my_settings: 'My Margyn settings',
   books_summary: 'Books summary',
   books_breakdown: 'Break a figure down',
   customer_or_vendor: 'Customer or vendor',
@@ -299,14 +304,23 @@ function noteUse(who, deps) {
 
 /* ---------- MCP (JSON-RPC 2.0) ---------- */
 
-function toolList(booksTools, mcpTools) {
+// Settings Margyn changes by being asked (settingsTools.js, 6 Dec 2026). Not cant_do_yet: that is for Margyn's own chat.
+const MCP_SETTINGS = ['change_my_updates', 'mute_update_topic', 'remember_this', 'forget_this', 'my_settings'];
+function settingsList(settingsTools) {
+  return settingsTools ? settingsTools.TOOLS.filter((t) => MCP_SETTINGS.includes(t.name)) : [];
+}
+function toolList(booksTools, mcpTools, settingsTools) {
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+  const setting = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   return booksTools.TOOLS.map((t) => ({
     name: t.name, title: TITLES[t.name] || t.name, description: t.description, inputSchema: t.input_schema,
     annotations: { title: TITLES[t.name] || t.name, ...read }
   })).concat(mcpTools.TOOLS.map((t) => ({
     name: t.name, title: t.title, description: t.description, inputSchema: t.input_schema,
     annotations: { title: t.title, ...read, ...(t.annotations || {}) }
+  }))).concat(settingsList(settingsTools).map((t) => ({
+    name: t.name, title: TITLES[t.name] || t.name, description: t.description, inputSchema: t.input_schema,
+    annotations: { title: TITLES[t.name] || t.name, ...(t.name === 'my_settings' ? read : setting) }
   })));
 }
 
@@ -336,7 +350,7 @@ async function rpc(msg, who, deps) {
     case 'ping':
       return ok({});
     case 'tools/list':
-      return ok({ tools: toolList(deps.booksTools, deps.mcpTools) });
+      return ok({ tools: toolList(deps.booksTools, deps.mcpTools, deps.settingsTools) });
     case 'resources/list': return ok({ resources: [] });
     case 'prompts/list': return ok({ prompts: deps.mcpTools.promptList() });
     case 'prompts/get': {
@@ -347,9 +361,13 @@ async function rpc(msg, who, deps) {
       const name = p.name, args = p.arguments && typeof p.arguments === 'object' ? p.arguments : {};
       const isBooks = typeof name === 'string' && deps.booksTools.TOOLS.some((t) => t.name === name);
       const isMore = typeof name === 'string' && deps.mcpTools.NAMES.has(name);
-      if (!isBooks && !isMore) return err(-32602, 'Unknown tool: ' + String(name));
+      const isSetting = typeof name === 'string' && settingsList(deps.settingsTools).some((t) => t.name === name);
+      if (!isBooks && !isMore && !isSetting) return err(-32602, 'Unknown tool: ' + String(name));
       noteUse(who, deps);
-      const out = isBooks ? await deps.booksTools.exec(name, args, who.accountId, who.perms) : await deps.mcpTools.exec(name, args, who, deps);
+      const asWho = () => ({ accountId: who.accountId, key: who.perms ? 'login:' + who.authId : 'owner', owner: !who.perms || !!who.perms.edit || (Array.isArray(who.perms) && who.perms.includes('edit')), memberId: null });
+      const out = isBooks ? await deps.booksTools.exec(name, args, who.accountId, who.perms)
+        : isSetting ? await deps.settingsTools.exec(name, args, asWho(), { surface: 'claude_connector' })
+        : await deps.mcpTools.exec(name, args, who, deps);
       let text = JSON.stringify(out);
       if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + ' …[cut short: ask for fewer rows or a shorter period]';
       const bad = !!(out && out.error);
@@ -411,6 +429,7 @@ function defaultDeps(o) {
     now: () => Date.now(),
     booksTools: o.booksTools || require('./booksTools'),
     mcpTools: o.mcpTools || require('./mcpTools'),
+    settingsTools: o.settingsTools === undefined ? require('./settingsTools') : o.settingsTools,
     marginActions: o.marginActions || require('./marginActions'),
     connectedBooks: o.connectedBooks || require('./booksSource').connectedBooks,
     channelHealthForAccount: o.channelHealthForAccount || require('./channelHealth').channelHealthForAccount

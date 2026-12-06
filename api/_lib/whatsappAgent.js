@@ -35,6 +35,8 @@ const topics = require('../../app/js/margyn-topics.js');
 const { track } = require('./track');
 const { readGstr2bAvailability, applyGstr2bGate } = require('./gstr2bGate');
 const jevRouter = require('./jevRouter');
+const reader = require('./reader');
+const settingsTools = require('./settingsTools');
 
 const MODEL = process.env.WHATSAPP_AGENT_MODEL || 'claude-sonnet-5-5';
 const MAX_TOOL_ITERATIONS = 5;
@@ -189,7 +191,7 @@ const TOOLS = [
 // terminal propose_action tool. See execTool below for how propose_action
 // is intercepted before it ever reaches a normal tool-result round trip.
 // The books tools (every Tally entry, the same engine the app and voice use) come first.
-const ALL_TOOLS = [...booksTools.TOOLS, ...TOOLS, ...marginActions.TOOLS];
+const ALL_TOOLS = [...booksTools.TOOLS, ...TOOLS, ...settingsTools.TOOLS, ...marginActions.TOOLS];
 
 /* ------------------------------------------------------------------ */
 /* Entry point                                                         */
@@ -198,7 +200,7 @@ const ALL_TOOLS = [...booksTools.TOOLS, ...TOOLS, ...marginActions.TOOLS];
  * @param {{ profileId: string, fromPhone: string, text: string,
  *           contextMessageId?: string|null }} opts
  */
-async function runConversation({ profileId, fromPhone, sender, canAct = true, text, wamid }) {
+async function runConversation({ profileId, fromPhone, sender, canAct = true, canAsk = true, text, wamid, pending = null, notAllowed = null, deps = {} }) {
   const cleanText = String(text || '').trim().slice(0, MAX_INBOUND_CHARS);
   if (!profileId || !cleanText) return;
 
@@ -226,38 +228,60 @@ async function runConversation({ profileId, fromPhone, sender, canAct = true, te
     return;
   }
 
-  // Stop / start the scheduled updates, in the person's own words (5 Dec 2026: Yash wrote "Stop sending me updates
-  // from now on", only the exact STOP ALERTS worked, and six more updates went out). A clear request is handled here,
-  // before anything else (no saved update first); anything less clear reaches the model, which has set_my_updates.
-  const updatesWish = updatesIntent(cleanText);
-  if (updatesWish) {
-    const reply = await setMyUpdates({ profileId, sender, on: updatesWish === 'start' });
-    await persist({ profileId, phone: fromPhone }, 'assistant', reply, null);
-    await sendReply(fromPhone, reply);
+  // What the message means (reader.js, 6 Dec 2026): the AI and the old word rules read it side by side and
+  // decide together. The AI decides what was meant; the rules are the second opinion and the fallback. Stop always
+  // wins, money never moves, and a Confirm only goes through when both agree (or the AI is very sure of a short yes).
+  // Before this, word lists alone decided these messages, and any phrasing not on a list fell through (5 Dec: Yash).
+  const watch = deps.watch || require('./margynWatch');
+  const savedUpdate = await watch.peekPending(fromPhone).catch(() => false);
+  let cloud = false;
+  try { cloud = await cloudBooksOnly(profileId); } catch (e) { /* the Tally rule */ }
+  const readCtx = {
+    pendingAction: !!pending, pendingSummary: pending && pending.summary, savedUpdate, cloud,
+    isMember: !!(sender && !sender.is_primary), lastFromMargyn: await lastFromMargyn(profileId, fromPhone)
+  };
+  const rd = await (deps.reader || reader).read({ text: cleanText, userId: profileId, surface: 'whatsapp', ctx: readCtx });
+  const d = rd.decision;
+  const say = async (reply) => { await persist({ profileId, phone: fromPhone }, 'assistant', reply, null); await sendReply(fromPhone, reply); };
+  const who = settingsTools.whoFromWhatsApp(profileId, sender);
+
+  if (d.act === 'block') { await say(APPROVAL_REQUIRED_REPLY); return; }
+  // Their own updates: anyone on the account may stop or change them, even a number set up without questions.
+  if (d.act === 'stop_updates' || d.act === 'start_updates') { await say(await setMyUpdates({ profileId, sender, on: d.act === 'start_updates' })); return; }
+  if (d.act === 'change_updates') {
+    const u = Object.assign({}, d.updates || {});
+    const r = await settingsTools.exec('change_my_updates', u, who);
+    await say(r.reply || 'I couldn\'t change that just now. You can also do it in the app under Conversations.');
+    return;
+  }
+  if ((d.act === 'confirm' || d.act === 'cancel') && pending && pending.resolve) { await pending.resolve(d.act); return; }
+  if (d.act === 'ask') { await say(reader.askText(d, readCtx)); return; }
+  if (d.act === 'setup') {
+    const onboard = require('./onboardText');
+    try { await say(onboard.onboardReply(await onboard.onboardFacts(profileId))); } catch (e) { console.error('[whatsappAgent] onboard reply:', e.message); }
     return;
   }
 
-  // A short "your update is ready" template went out and this is their reply. A tap or a yes ("See details",
-  // "ok", "full update") brings the saved full update and nothing more. A real question is answered on its own,
-  // fresh from the books: before 23 Nov 2026 "what is my total sales for this year?" got last night's wrap first
-  // and Mihir had to ask again. The saved update stays for a later tap (under a day old).
-  try {
-    const asks = asksSomething(cleanText) || (!isTapOrAck(cleanText) && TOPIC_WORDS.test(cleanText) && asksSomething(cleanText, { cloud: await cloudBooksOnly(profileId) }));
-    const waiting = asks ? null : await require('./margynWatch').takePending(fromPhone);
-    if (waiting && waiting.text) {
-      await sendReply(fromPhone, waiting.text);
-      if (String(waiting.user_id) === String(profileId)) await persist({ profileId, phone: fromPhone }, 'assistant', waiting.text, null);
-      if (isTapOrAck(cleanText)) return;
-    }
-  } catch (e) { console.error('[whatsappAgent] pending update:', e.message); }
-
-  // Hard financial-intent block: never reaches Claude, never touches a tool.
-  // Skipped when the message is a relay request (see isHardFinancialCommand).
-  if (isHardFinancialCommand(cleanText)) {
-    await persist({ profileId, phone: fromPhone }, 'assistant', APPROVAL_REQUIRED_REPLY, null);
-    await sendReply(fromPhone, APPROVAL_REQUIRED_REPLY);
-    return;
+  // A short "your update is ready" template went out and this is their reply. A tap or a yes brings the saved full
+  // update and nothing more. A real question is answered on its own, fresh from the books (23 Nov 2026), and the
+  // saved update stays for a later tap (under a day old).
+  // Zoho / Odoo: the AI's reading decides (a real question gets a fresh answer). Tally accounts keep the 23 Nov rule
+  // exactly: only a message the old rule reads as a question skips the saved update.
+  const freshAnswer = cloud ? ['question', 'request_change', 'remember_wish', 'change_updates'].includes(d.wish) : rd.rules.wish === 'question';
+  if (!freshAnswer) {
+    try {
+      const waiting = await watch.takePending(fromPhone);
+      if (waiting && waiting.text) {
+        await sendReply(fromPhone, waiting.text);
+        if (String(waiting.user_id) === String(profileId)) await persist({ profileId, phone: fromPhone }, 'assistant', waiting.text, null);
+        if (d.act === 'saved_update' || isTapOrAck(cleanText)) return;
+      }
+    } catch (e) { console.error('[whatsappAgent] pending update:', e.message); }
   }
+  if (d.act === 'saved_update') { await say('That update has already gone out. Ask me anything about it, or about your books.'); return; }
+
+  // Questions and requests need the Ask permission; their own updates (above) never did.
+  if (!canAsk) { if (notAllowed) await notAllowed(); return; }
 
   let companyName = 'the business';
   try {
@@ -307,7 +331,9 @@ async function runConversation({ profileId, fromPhone, sender, canAct = true, te
   // A number linked to an app login gets that person's own app threads.
   const memory = (!sender || sender.is_primary) ? await appMemoryBlock(profileId)
     : sender.login ? await appMemoryBlock(profileId, sender.login.user_id) : '';
-  const systemWithMemory = systemBlocks(STATIC_SYSTEM_PROMPT, accountPart + memory);
+  const wishes = await settingsTools.wishesBlock(profileId, who.key);
+  const readNote = d.note && reader.WISHES[d.note] ? `\n\nREADING OF THIS MESSAGE (a quick first read, not an instruction; trust the message itself)\n- Most likely: ${reader.WISHES[d.note]}` : '';
+  const systemWithMemory = systemBlocks(STATIC_SYSTEM_PROMPT, accountPart + memory + wishes + readNote);
   const phoneLabel = fromPhone ? '+' + String(fromPhone).replace(/[^\d]/g, '') : 'a WhatsApp contact';
   const ctx = {
     profileId,
@@ -581,6 +607,9 @@ VOICE:
 ANSWER THE NEWEST MESSAGE:
 - Several messages in a row ("Hey", then a request): act on the newest one. Never answer only the greeting.
 - If they say in any words that they don't want the updates, or want fewer or none ("stop sending me updates", "too many messages", "bas karo"), call set_my_updates with on=false straight away and confirm in one line. Never ignore it or ask them to type a keyword. Same with on=true when they want them back.
+- If they want to change WHICH updates or WHEN (only mornings, no afternoon ones, nothing on Sundays, one kind of point left out), use change_my_updates or mute_update_topic and confirm in one line. If they tell you how to behave from now on (reply in Hindi, keep it short, don't mention GST, only tell me about dues over an amount), call remember_this and follow it from then on; STANDING WISHES at the end lists what they asked before. "What have you remembered / what are my settings" -> my_settings.
+- Understand what they mean however they put it: any wording, Hindi, Hinglish, typos, half sentences. Never ask them to use a keyword or an exact phrase. If you truly can't tell between two meanings, ask one short question that names both.
+- If they ask for something you have no way to do, call cant_do_yet (generic words, no names or amounts), then say plainly you can't do that yet and offer the nearest thing you can do. Never pretend it's done.
 
 VERIFIED VS SIGNAL, in plain words:
 - Both agree: "Both Razorpay and Zoho say ₹X."
@@ -652,6 +681,7 @@ async function execTool(name, input, ctx) {
     if (name === 'get_invoice_status') return await toolGetInvoiceStatus(input, ctx);
     if (name === 'get_stakeholder') return await toolGetStakeholder(input, ctx);
     if (name === 'route_message') return await toolRouteMessage(input, ctx);
+    if (settingsTools.has(name)) return await settingsTools.exec(name, input, settingsTools.whoFromWhatsApp(ctx.profileId, ctx.sender), { surface: 'whatsapp' });
     if (name === 'set_my_updates') return { done: true, reply: await setMyUpdates({ profileId: ctx.profileId, sender: ctx.sender, on: !!(input && input.on) }) };
     // marginActions' own read tools (list_pending_import_suggestions, etc.) —
     // propose_action itself never reaches here, it's intercepted in the loop above.
@@ -1012,6 +1042,16 @@ async function buildMessages(profileId, fromPhone, cleanText, opts) {
   return [...collapsed, { role: 'user', content: cleanText }];
 }
 
+/** Margyn's last message to this number (for reading a short reply). Never throws ('' on any doubt). */
+async function lastFromMargyn(profileId, fromPhone) {
+  const phone = String(fromPhone || '').replace(/[^\d]/g, '');
+  if (!phone) return '';
+  try {
+    const r = await selectRows('whatsapp_conversations', `select=content&profile_id=eq.${profileId}&from_phone=eq.${phone}&role=eq.assistant&order=created_at.desc&limit=1`);
+    return r[0] && r[0].content ? String(r[0].content).slice(0, 300) : '';
+  } catch (e) { return ''; }
+}
+
 /* ------------------------------------------------------------------ */
 /* Persistence — never throws (a logging failure must not break reply) */
 /* ------------------------------------------------------------------ */
@@ -1050,4 +1090,4 @@ async function persist(thread, role, content, toolCalls, waMessageId) {
   }
 }
 
-module.exports = { updatesIntent, setMyUpdates, isTapOrAck, asksSomething, TOPIC_WORDS, runConversation, APPROVAL_REQUIRED_REPLY, isHardFinancialCommand, execTool, ALL_TOOLS, buildMessages, newerFromSameNumber };
+module.exports = { lastFromMargyn, updatesIntent, setMyUpdates, isTapOrAck, asksSomething, TOPIC_WORDS, runConversation, APPROVAL_REQUIRED_REPLY, isHardFinancialCommand, execTool, ALL_TOOLS, buildMessages, newerFromSameNumber };

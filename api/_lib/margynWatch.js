@@ -294,6 +294,16 @@ async function takePending(phone) {
   } catch (e) { return null; }
 }
 
+/** Is a full update waiting for this number (under a day old)? Reads only, claims nothing. Never throws (false). */
+async function peekPending(phone) {
+  const d = digits(phone);
+  if (!d) return false;
+  try {
+    const r = await selectRows('watch_pending', `select=created_at,text&phone=eq.${d}&limit=1`);
+    return !!(r[0] && r[0].text && Date.now() - Date.parse(r[0].created_at) <= PENDING_HOURS * 3600000);
+  } catch (e) { return false; }
+}
+
 async function saveState(userId, list, chosen, sentInfo, state) {
   const nowIso = new Date().toISOString();
   const prev = new Map(state.map((s) => [s.key, s]));
@@ -457,6 +467,9 @@ async function watchAccountInner(userId, opts) {
   // Tally accounts (Mihir's) keep exactly the greeting they had: the sign-up-name fallback is for Zoho / Odoo.
   if (String(ctx.source || '') === 'tally' || /tally/i.test(String(ctx.source_name || ''))) delete profile.owner_name;
   const mode = o.mode || modeOf(profile);
+  // The owner's own choices (6 Dec 2026, settingsTools.change_my_updates): no midday ones, quiet Sundays... Missing = all on,
+  // so nobody who hasn't asked gets anything different. Team members' updates are theirs (People), not held by this.
+  const ownerHeld = mode === 'on' && !o.previewOnly ? require('./settingsTools').slotHeld(profile.preferences, slot, o.now) : null;
   const company = ctx.company || profile.company_name;
   const snaps = await loadSnaps(userId);
   // The newest snapshot kept: whether this read's balances agree with its entries is judged against it (watchBrief.tieVerdict).
@@ -482,7 +495,15 @@ async function watchAccountInner(userId, opts) {
   if (health) result.books_health = { open: health.open, opened: health.opened, closed: health.closed, stored: health.stored };
   if (!msg.send) result.quiet = 'nothing changed enough to send';
   if (msg.send) result.headline = msg.headline;
-  if (msg.send && mode !== 'off') {
+  if (msg.send && ownerHeld) {
+    result.not_sent = ownerHeld;
+    result.held_by_choice = true;
+    // The team members who asked for this update still get theirs.
+    try {
+      const members = await sendToMembers(userId, { slot, ownerTo: profile.whatsapp_phone, company, ctx, now: o.now, build: (fn) => { const b = buildMessage(slot, ctx, fc, list, deep, state, snaps, snap, mode, o, { firstName: fn, preview: false, company, promises }); return b.msg.send ? b.msg.text : null; } });
+      if (members.length) result.members = members;
+    } catch (e) { console.error('[watch] member updates', String(e.message || e).slice(0, 160)); }
+  } else if (msg.send && mode !== 'off') {
     const preview = mode === 'preview';
     const to = preview ? process.env.MARGYN_WATCH_PREVIEW_PHONE : (profile.whatsapp_opt_in !== false ? profile.whatsapp_phone : null);
     if (!to) {
@@ -550,10 +571,10 @@ async function watchAccountInner(userId, opts) {
   }
   if (!o.dryRun) {
     // The day's log: what this run did and why.
-    const outcome = sentInfo ? 'sent' : !msg.send ? 'quiet' : mode === 'off' ? 'off' : result.held ? 'held' : 'not_sent';
+    const outcome = sentInfo ? 'sent' : !msg.send ? 'quiet' : mode === 'off' ? 'off' : ownerHeld ? 'quiet' : result.held ? 'held' : 'not_sent';
     await logRun(userId, slot, {
       outcome, mode,
-      reason: outcome === 'quiet' ? (msg.reason || 'Nothing worth a message.') : outcome === 'off' ? 'Updates are switched off for this account.' : (outcome === 'not_sent' || outcome === 'held') ? result.not_sent : null,
+      reason: outcome === 'quiet' ? (ownerHeld && msg.send ? ownerHeld : msg.reason || 'Nothing worth a message.') : outcome === 'off' ? 'Updates are switched off for this account.' : (outcome === 'not_sent' || outcome === 'held') ? result.not_sent : null,
       via: sentInfo ? sentInfo.via : null, to: sentInfo ? sentInfo.to : null, message_id: result.message_id || null,
       // Which template, and the name it greets: a Marketing one WhatsApp pauses is re-sent as the Utility one (waDeliveries).
       tpl: sentInfo && sentInfo.tpl || null, name: msg.send ? (mode === 'preview' ? shortCompany(company) : (firstNameOf(profile) || shortCompany(company))) : null,
@@ -909,4 +930,4 @@ async function welcomeMember(userId, { to, firstName, role, now } = {}) {
   }
 }
 
-module.exports = { draftMemberNote, sendMemberNote, memberNoteText, checkNoteParams, memberUpdateText, sendToMembers, setMemberUpdates, welcomeMember, welcomeText, welcomeParams, firstNameOf, refreshBooks, runs, logRun, headlineParams, updateParams, watchAccount, runWatchAll, setMode, mute, signals, choose, compose, templateParams, teaserParams, takePending, modeOf, isDeadline, MODES, COOLDOWN_DAYS };
+module.exports = { peekPending, draftMemberNote, sendMemberNote, memberNoteText, checkNoteParams, memberUpdateText, sendToMembers, setMemberUpdates, welcomeMember, welcomeText, welcomeParams, firstNameOf, refreshBooks, runs, logRun, headlineParams, updateParams, watchAccount, runWatchAll, setMode, mute, signals, choose, compose, templateParams, teaserParams, takePending, modeOf, isDeadline, MODES, COOLDOWN_DAYS };

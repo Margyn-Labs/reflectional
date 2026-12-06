@@ -503,6 +503,50 @@ async function buildPartnerDetail(userId) {
  * Margyn Watch's day across all accounts (margynWatch.logRun rows + wa_deliveries). What went out, when, whether
  * WhatsApp delivered it, and why a slot stayed quiet. No message text or headline leaves this function.
  */
+/** The test bank through the real reader; the result is kept (reader_log kind 'eval') for the Ops Console. */
+async function runReaderEval() {
+  const out = await require('./_lib/readerBank').run({ selectRows });
+  console.log('[reader-eval]', out.right + '/' + out.total, 'right,', out.wrong, 'wrong,', out.ai_down, 'AI down; rules alone', out.rules_only_right);
+  await insertRows('reader_log', [{ kind: 'eval', mode: 'eval', surface: 'eval', message: out.right + '/' + out.total + ' right', act: 'eval', context: out }]).catch(() => {});
+  return out;
+}
+
+/** Last 14 days of reader_log, as counts. { ready, reads, agreed, asked, by:{}, acts:{}, disagreements:[{rules, ai, n}], cant_do:[{what, n, last}] } */
+async function buildUnderstanding() {
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  let rows;
+  try {
+    rows = await selectRows('reader_log', `select=surface,mode,kind,rules_wish,ai_wish,act,by,agreed,message,created_at&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=5000`);
+  } catch (e) { return { ready: false }; }
+  const reads = rows.filter((r) => r.kind !== 'cant_do' && r.kind !== 'eval');
+  let lastEval = null;
+  try {
+    const ev = await selectRows('reader_log', 'select=context,created_at&kind=eq.eval&order=created_at.desc&limit=2');
+    if (ev[0]) lastEval = Object.assign({}, ev[0].context, { at: ev[0].created_at, previous: ev[1] && ev[1].context ? ev[1].context.right + '/' + ev[1].context.total : null });
+  } catch (e) { /* none yet */ }
+  const count = (xs, f) => xs.reduce((m, x) => { const k = f(x); if (k) m[k] = (m[k] || 0) + 1; return m; }, {});
+  const dis = count(reads.filter((r) => r.ai_wish && r.rules_wish && r.ai_wish !== r.rules_wish), (r) => r.rules_wish + ' → ' + r.ai_wish);
+  const newPhrasing = reads.filter((r) => r.ai_wish && !r.rules_wish && !['question', 'other', 'small_talk', 'request_change'].includes(r.ai_wish)).length;
+  const cant = {};
+  for (const r of rows.filter((x) => x.kind === 'cant_do')) {
+    const k = String(r.message || '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!k) continue;
+    cant[k] = cant[k] || { what: r.message, n: 0, last: r.created_at };
+    cant[k].n++;
+  }
+  return {
+    ready: true, days: 14, reads: reads.length,
+    with_ai: reads.filter((r) => r.ai_wish).length,
+    agreed: reads.filter((r) => r.agreed).length,
+    new_phrasings: newPhrasing,
+    asked: reads.filter((r) => r.act === 'ask').length,
+    by: count(reads, (r) => r.by), acts: count(reads, (r) => r.act), surfaces: count(reads, (r) => r.surface),
+    disagreements: Object.entries(dis).map(([k, n]) => ({ pair: k, n })).sort((a, b) => b.n - a.n).slice(0, 15),
+    cant_do: Object.values(cant).sort((a, b) => b.n - a.n).slice(0, 30),
+    eval: lastEval
+  };
+}
+
 async function buildWatchLog(day) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? day : new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
   const rows = await selectRows('margyn_signals', `select=user_id,detail&kind=eq.watch_run&key=like.${encodeURIComponent('run:' + d + ':*')}&limit=5000`).catch(() => []);
@@ -657,6 +701,17 @@ module.exports = async (req, res) => {
   if (action === 'preview-view') return previewView(req, res);
 
   // ---- CFO pack: daily cron (CRON_SECRET) and a user's own test send ----
+  if (action === 'cron-reader-eval') {
+    // Nightly: the test bank (api/_lib/readerBank.js) through the real AI reader. Result kept in reader_log (kind 'eval').
+    const expected = process.env.CRON_SECRET;
+    if (!expected) { res.status(500).json({ error: 'CRON_SECRET not configured' }); return; }
+    const authValid = req.headers['authorization'] === `Bearer ${expected}` || (req.query && req.query.cron_secret === expected);
+    if (!authValid) { res.status(401).json({ error: 'Unauthorized' }); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json(await runReaderEval());
+    return;
+  }
+
   if (action === 'cron-cfo-pack') {
     const expected = process.env.CRON_SECRET;
     if (!expected) { res.status(500).json({ error: 'CRON_SECRET not configured' }); return; }
@@ -725,6 +780,21 @@ module.exports = async (req, res) => {
         { params: body.params, dryRun: !!body.dry_run, resetComparison: !!body.reset_comparison });
       res.setHeader('Cache-Control', 'no-store');
       res.status(out.error ? 400 : 200).json(out);
+      return;
+    }
+
+    if (action === 'reader-eval' && req.method === 'POST') {
+      // "Run the test now" in the Ops Console: same as the nightly run.
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(await runReaderEval());
+      return;
+    }
+
+    if (action === 'understanding' && req.method === 'GET') {
+      // How Margyn understood WhatsApp messages (reader.js, 6 Dec 2026): counts and labels only, never a message.
+      // Plus what people asked for that Margyn can't do yet (a generic line Margyn wrote, no names or amounts).
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(await buildUnderstanding());
       return;
     }
 

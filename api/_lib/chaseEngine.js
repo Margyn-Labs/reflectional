@@ -261,6 +261,10 @@ const RE = {
   promise_to_pay: /\b(will (?:pay|clear|settle|process|release|transfer)|going to pay|shall pay|pay(?:ing)? (?:it|this|you)?(?: by| on| tomorrow| next| soon| shortly)|process(?:ing)? (?:it|the payment|payment)|clear(?:ing)? (?:it|this) (?:by|on|soon|shortly)|by (?:tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|next month|end of|eom|eow|\d)|in (?:a|the next) (?:day|week|couple)|give me (?:a|some) (?:day|time)|early next week|by month ?end)\b/i
 };
 
+// "Haven't paid yet", "not paid", "payment pending", "abhi nahi diya": the word "paid" is there but it says the
+// opposite. Before 6 Dec 2026 these were read as paid and the reminders stopped.
+const NOT_PAID = /\b(not|(?:have|has|had|did|do|does|was|were|is|are|wo|ca|could|would|should)n'?t|never|yet to|still to|nahi|nahin|nhi|na)\b[\w\s'-]{0,20}\b(paid|pay|payment|transfer\w*|clear\w*|settled?|remitted|diya|kiya|hua|bheja)\b|\b(paid|payment|transfer)\b[\w\s'-]{0,12}\b(pending|not (done|made|sent|yet)|nahi|nahin|nhi)\b|\bunpaid\b|\b(abhi|still) (nahi|nahin|nhi|not)\b/i;
+
 function classifyReplyIntent(text) {
   const t = String(text || '').trim();
   if (!t) return { intent: 'unclear', promise_date: null, promise_amount: null, classified_by: 'rule' };
@@ -270,7 +274,7 @@ function classifyReplyIntent(text) {
   else if (RE.disputed.test(t)) intent = 'disputed';
   else if (RE.wrong_contact.test(t)) intent = 'wrong_contact';
   else if (RE.out_of_office.test(t)) intent = 'out_of_office';
-  else if (RE.paid_claim.test(t)) intent = 'paid_claim';
+  else if (RE.paid_claim.test(t) && !NOT_PAID.test(t)) intent = 'paid_claim';
   else if (RE.promise_to_pay.test(t)) intent = 'promise_to_pay';
 
   const promise_date = (intent === 'promise_to_pay' || intent === 'paid_claim') ? parsePromiseDate(t) : null;
@@ -383,7 +387,8 @@ function parseAmount(text) {
 /* Optional Claude classifier — only for rule='unclear'              */
 /* ------------------------------------------------------------------ */
 async function classifyWithClaude(text, recentContext) {
-  if ((process.env.CHASE_AGENT_CLASSIFIER || '').toLowerCase() !== 'on') return null;
+  // On unless switched off (6 Dec 2026: the AI reads every reply alongside the rules, not only the unclear ones).
+  if ((process.env.CHASE_AGENT_CLASSIFIER || 'on').toLowerCase() === 'off') return null;
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
 
@@ -395,8 +400,10 @@ async function classifyWithClaude(text, recentContext) {
   const system =
     'You classify a single inbound WhatsApp reply from a customer who was sent a payment reminder. ' +
     'Reply with ONLY a compact JSON object, no prose: ' +
-    '{"intent": one of ["paid_claim","promise_to_pay","disputed","wrong_contact","out_of_office","unclear"], ' +
-    '"promise_date": "YYYY-MM-DD" or null, "promise_amount": number or null}. ' +
+    '{"intent": one of ["paid_claim","promise_to_pay","disputed","wrong_contact","out_of_office","opt_out","unclear"], ' +
+    '"sure": 0 to 1, "promise_date": "YYYY-MM-DD" or null, "promise_amount": number or null}. ' +
+    'paid_claim only when they say it IS paid; "not paid yet", "will pay" or "payment pending" are never paid_claim. ' +
+    'opt_out when they ask not to be messaged. It may be English, Hindi or Hinglish. ' +
     'promise_date only when they commit to a specific pay date. Today is ' + isoDate(new Date()) + '.';
   const user = (recentContext ? 'Earlier: ' + recentContext + '\n\n' : '') + 'Reply: ' + String(text || '').slice(0, 600);
 
@@ -409,10 +416,11 @@ async function classifyWithClaude(text, recentContext) {
     const jm = txt.match(/\{[\s\S]*\}/);
     if (!jm) return null;
     const parsed = JSON.parse(jm[0]);
-    const allowed = ['paid_claim', 'promise_to_pay', 'disputed', 'wrong_contact', 'out_of_office', 'unclear'];
+    const allowed = ['paid_claim', 'promise_to_pay', 'disputed', 'wrong_contact', 'out_of_office', 'opt_out', 'unclear'];
     if (!allowed.includes(parsed.intent)) return null;
     return {
       intent: parsed.intent,
+      sure: typeof parsed.sure === 'number' ? Math.max(0, Math.min(1, parsed.sure)) : 0.7,
       promise_date: /^\d{4}-\d{2}-\d{2}$/.test(parsed.promise_date || '') ? parsed.promise_date : null,
       promise_amount: Number.isFinite(parsed.promise_amount) ? parsed.promise_amount : null,
       classified_by: 'agent'
@@ -426,11 +434,37 @@ async function classifyWithClaude(text, recentContext) {
  * Full classification: rule pass, then Claude only if the rule pass is unsure
  * and the classifier is enabled.
  */
-async function classifyReply(text, recentContext) {
+async function classifyReply(text, recentContext, deps) {
   const ruled = classifyReplyIntent(text);
-  if (ruled.intent !== 'unclear') return ruled;
-  const ai = await classifyWithClaude(text, recentContext);
-  return ai || ruled;
+  const ai = await ((deps && deps.classifyWithClaude) || classifyWithClaude)(text, recentContext);
+  const out = Object.assign(decideReply(ruled, ai), { rules_intent: ruled.intent, ai_intent: ai ? ai.intent : null, ai_sure: ai ? ai.sure : null });
+  console.log(`[chase-reader] rules=${ruled.intent} ai=${ai ? ai.intent + '/' + ai.sure : '-'} -> ${out.intent} by=${out.classified_by}`);
+  return out;
+}
+
+/**
+ * The AI and the rules together on a customer's reply (6 Dec 2026). Pure.
+ *   - Either side reads "don't message me": stop (opt-outs are always honoured).
+ *   - No AI: the rules, as before.
+ *   - Both agree: that, with the AI's date / amount when the rules found none.
+ *   - Rules unsure: the AI, when it is sure enough.
+ *   - They disagree and one of them says "paid": unclear. The chase keeps going and the team is told;
+ *     a reminder is never stopped on a "paid" only one side heard.
+ *   - Any other disagreement: the AI when it is sure (it reads negation and context), else unclear.
+ */
+function decideReply(ruled, ai) {
+  const merge = (base, by) => Object.assign({}, base, {
+    promise_date: base.promise_date || (ai && ai.promise_date) || ruled.promise_date || null,
+    promise_amount: base.promise_amount || (ai && ai.promise_amount) || ruled.promise_amount || null,
+    classified_by: by
+  });
+  if (ruled.intent === 'opt_out' || (ai && ai.intent === 'opt_out' && ai.sure >= 0.6)) return merge({ intent: 'opt_out' }, ruled.intent === 'opt_out' ? 'rule' : 'agent');
+  if (!ai) return ruled;
+  if (ai.intent === ruled.intent) return merge({ intent: ruled.intent }, 'rule+agent');
+  if (ruled.intent === 'unclear') return ai.sure >= 0.7 ? merge({ intent: ai.intent }, 'agent') : merge({ intent: 'unclear' }, 'agent_unsure');
+  if (ai.intent === 'unclear') return ruled.intent === 'paid_claim' ? merge({ intent: 'unclear' }, 'disagree') : merge({ intent: ruled.intent }, 'rule');
+  if (ruled.intent === 'paid_claim' || ai.intent === 'paid_claim') return merge({ intent: 'unclear' }, 'disagree');
+  return ai.sure >= 0.8 ? merge({ intent: ai.intent }, 'agent') : merge({ intent: 'unclear' }, 'disagree');
 }
 
 /* ------------------------------------------------------------------ */
@@ -615,6 +649,8 @@ module.exports = {
   templateIdFor,
   buildChaseMessage,
   classifyReplyIntent,
+  decideReply,
+  NOT_PAID,
   parsePromiseDate,
   parseAmount,
   classifyReply,

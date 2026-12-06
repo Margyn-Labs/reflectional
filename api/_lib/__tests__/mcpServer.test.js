@@ -183,10 +183,11 @@ const b64u = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replac
   r = await rpc(key, 'tools/list');
   const tools = r.body.result.tools;
   const MORE = require('../mcpTools');
-  check('books tools + the rest listed', tools.length === realTools.TOOLS.length + MORE.TOOLS.length && tools.length === 26, tools.map((x) => x.name));
+  // + the 5 settings Margyn changes by being asked (settingsTools.js, 6 Dec 2026).
+  check('books tools + the rest listed', tools.length === realTools.TOOLS.length + MORE.TOOLS.length + 5 && tools.length === 31, tools.map((x) => x.name));
   check('every tool has a schema', tools.every((x) => x.inputSchema && x.inputSchema.type === 'object'));
   check('only confirm_action is destructive', tools.filter((x) => x.annotations.destructiveHint).map((x) => x.name).join() === 'confirm_action');
-  check('everything but confirm/cancel is read-only', tools.filter((x) => !x.annotations.readOnlyHint).map((x) => x.name).sort().join() === 'cancel_action,confirm_action');
+  check('everything but confirm/cancel and the settings is read-only', tools.filter((x) => !x.annotations.readOnlyHint).map((x) => x.name).sort().join() === 'cancel_action,change_my_updates,confirm_action,forget_this,mute_update_topic,remember_this');
   check('no duplicate names', new Set(tools.map((x) => x.name)).size === tools.length);
   r = await rpc(key, 'tools/call', { name: 'books_summary', arguments: { period: 'last_month' } });
   const text = r.body.result.content[0].text;
@@ -214,7 +215,7 @@ const b64u = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replac
   check('refresh -> new pair', t.status === 200 && keys2.access_token !== key && keys2.refresh_token !== keys.refresh_token, keys2);
   check('old refresh key no longer works', (await tok({ grant_type: 'refresh_token', refresh_token: keys.refresh_token })).status === 400);
   r = await rpc(keys2.access_token, 'tools/list');
-  check('new key works', r.status === 200 && r.body.result.tools.length === 26);
+  check('new key works', r.status === 200 && r.body.result.tools.length === 31);
 
   console.log('more data');
   const call = async (k, name, args) => { const x = await rpc(k, 'tools/call', { name, arguments: args || {} }); return { isError: x.body.result && x.body.result.isError, out: x.body.result ? JSON.parse(x.body.result.content[0].text) : x.body }; };

@@ -74,6 +74,11 @@ const GROUPS = {
     surfaces: ['whatsapp'],
     q: 'They want Margyn\'s scheduled WhatsApp updates stopped, paused, fewer, or started again.',
     tools: ['set_my_updates']
+  },
+  // Things Margyn changes just by being asked (settingsTools.js, 6 Dec 2026).
+  settings: {
+    q: 'They want to change how Margyn works for them: which updates they get or when, a topic left out of the updates, how Margyn should talk to them from now on (language, tone, what to mention), what Margyn has remembered, or they ask for something Margyn may not be able to do.',
+    tools: ['change_my_updates', 'mute_update_topic', 'remember_this', 'forget_this', 'my_settings', 'cant_do_yet']
   }
 };
 const GROUP_IDS = Object.keys(GROUPS);
@@ -94,7 +99,8 @@ const RULES = {
   change: /\b(mark(ed)?|approve|reject|dismiss|add|log|record|enter|create|make|raise|issue|send|bhej\w*|remind|chase|pause|resume|stop|start|cancel|delete|remove|update|change|edit|set|save|settle|write ?off|paid|received|clear|aa ?gaya|aaya|mil ?gaya|jama|kar ?do|karo|kardo|daal\w*|dalo|likh\w*|bana\w*|rok\w*|chalu)\b/i,
   chase: /\b(remind\w*|chase|chasing|follow ?up|collections?|collect|tagada|nudge|reminders?)\b/i,
   imports: /\b(forward\w*|upload\w*|import\w*|documents?|receipts?|photo|pdf|excel|csv|pending|approv\w*|waiting|inbox|proposals?|reconcil\w*|suggestions?)\b/i,
-  relay: /\b(tell|ask|let \w+ know|pass (it |this )?(on|along)|loop in|notify|who handles|accountant|my (ar|ap) person|team)\b/i
+  relay: /\b(tell|ask|let \w+ know|pass (it |this )?(on|along)|loop in|notify|who handles|accountant|my (ar|ap) person|team)\b/i,
+  settings: /\b(remember|forget|from now on|reply in|in (hindi|english|hinglish)|settings?|(my|the|these|your|daily|morning|evening|whatsapp) (updates?|alerts?|messages)|updates? (on|off)|evening (wrap|update|one)|morning (update|one|message)|on (sundays?|saturdays?|weekends?)|mute|bas karo|band karo)\b/i
 };
 // A short reply to something Margyn asked: only Claude, with the thread, can read it.
 const CONFIRM_WORD = '(y(es|ep|eah|a)?|ok(ay)?|k|sure|haa?n?|ji|theek( hai)?|thik( hai)?|done|go ahead|do it|kar ?do|confirm|no|nahi?|nope|cancel|mat karo|rehne do|please|pls|[1-5])';

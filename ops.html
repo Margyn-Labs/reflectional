@@ -205,7 +205,7 @@ function renderList(){
   const banner = metricsConfigured === false
     ? '<div class="banner">Verified coverage is off: set <span class="mono">OPS_METRICS_JWT</span> in Vercel and run the ops-metrics cron once.</div>'
     : '';
-  $('#main').innerHTML = banner + watchLogHtml() +
+  $('#main').innerHTML = banner + watchLogHtml() + understandingHtml() +
     '<table><thead><tr>'
     + '<th data-k="status">Status</th><th data-k="label">Partner</th><th data-k="active">Active</th>'
     + '<th>Connectors</th><th data-k="mismatch">Mism.</th><th data-k="wa">WA 7d</th><th data-k="verified">Verified</th>'
@@ -218,11 +218,44 @@ function renderList(){
   });
   $('#main').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openDetail(tr.dataset.id));
   $('#main').querySelectorAll('[data-wday]').forEach(b => b.onclick = async () => { watchDay = b.dataset.wday; await loadWatchLog(); renderList(); });
+  const evBtn = $('#main').querySelector('[data-reader-eval]');
+  if(evBtn) evBtn.onclick = async () => { evBtn.disabled = true; evBtn.textContent = 'Testing… (about a minute)';
+    try { await api('?action=reader-eval', { method:'POST' }); await loadUnderstanding(); } catch(e){ alert('The test didn’t run: ' + e.message); }
+    renderList(); };
 }
 
 // Margyn's WhatsApp updates: one row per account, one cell per time slot. Statuses only, never the message.
 const WSLOTS = [['morning', '7:30 am'], ['midday', '10:30'], ['noon', '12:30'], ['afternoon', '3:00 pm'], ['late', '5:00'], ['evening', '7:00 pm']];
 function istDayOffset(n){ return new Date(Date.now() + 5.5 * 3600000 - n * 86400000).toISOString().slice(0, 10); }
+// How Margyn understood messages (the AI and the rules side by side) + what people asked for that it can't do yet.
+let understanding = null;
+async function loadUnderstanding(){
+  try { understanding = await api('?action=understanding'); } catch(e){ if(e.gate) throw e; understanding = null; }
+}
+function understandingHtml(){
+  const u = understanding;
+  if(!u) return '';
+  const head = '<h2>How Margyn understood messages <span class="muted" style="font-size:12px;font-weight:400">last 14 days</span></h2>';
+  if(!u.ready) return '<div class="wlog">' + head + '<p class="muted">Not storing yet: run 2026-12-06-reader-log.sql in Supabase.</p></div>';
+  const pct = (a, b) => b ? Math.round(a * 100 / b) + '%' : '—';
+  const stats = '<p style="margin:4px 0 8px">' + u.reads + ' messages read · AI and rules agreed on ' + pct(u.agreed, u.with_ai)
+    + ' · ' + u.new_phrasings + ' understood that the old word lists would have missed · asked to be sure ' + u.asked + ' times</p>';
+  const dis = (u.disagreements || []).length ? '<table><thead><tr><th>Rules read</th><th>AI read</th></tr></thead><tbody>'
+    + u.disagreements.map(d => { const [r, a] = d.pair.split(' → '); return '<tr><td>' + escapeHtml(r) + '</td><td>' + escapeHtml(a) + ' <span class="muted">×' + d.n + '</span></td></tr>'; }).join('')
+    + '</tbody></table>' : '<p class="muted">No disagreements.</p>';
+  const cant = (u.cant_do || []).length ? '<table><thead><tr><th>Asked for, can’t do yet</th><th>Times</th><th>Last</th></tr></thead><tbody>'
+    + u.cant_do.map(c => '<tr><td>' + escapeHtml(c.what) + '</td><td class="num">' + c.n + '</td><td class="muted">' + fmtDate(c.last) + '</td></tr>').join('')
+    + '</tbody></table>' : '<p class="muted">Nothing asked for that Margyn can’t do.</p>';
+  const ev = u.eval;
+  const evHtml = '<p style="margin:10px 0 6px">' + (ev ? 'Nightly test: <b>' + ev.right + ' of ' + ev.total + '</b> right'
+      + (ev.previous ? ' <span class="muted">(night before: ' + escapeHtml(ev.previous) + ')</span>' : '') + ' · the old word lists alone: ' + ev.rules_only_right
+      + (ev.ai_down ? ' · <span class="chip red">AI didn’t answer ' + ev.ai_down + ' times</span>' : '') + ' <span class="muted">' + fmtDate(ev.at) + '</span>'
+    : 'The nightly test hasn’t run yet.') + ' <button data-reader-eval>Run the test now</button></p>'
+    + (ev && ev.misses && ev.misses.length ? '<table><thead><tr><th>Message</th><th>Should</th><th>Did</th><th>AI read</th></tr></thead><tbody>'
+      + ev.misses.map(m => '<tr><td>' + escapeHtml(m.text) + '</td><td>' + escapeHtml(m.want) + '</td><td>' + escapeHtml(m.got) + '</td><td class="muted">' + escapeHtml(m.ai) + '</td></tr>').join('') + '</tbody></table>' : '');
+  return '<div class="wlog">' + head + stats + evHtml + dis + '<h2 style="margin-top:14px">Asked for, can’t do yet</h2>' + cant + '</div>';
+}
+
 async function loadWatchLog(){
   try { watchLog = await api('?action=watch-log&day=' + istDayOffset(watchDay === 'yesterday' ? 1 : 0)); }
   catch(e){ if(e.gate) throw e; watchLog = { error: true }; }
@@ -641,7 +674,8 @@ async function load(){
     const [res, met] = await Promise.all([
       api('?action=partners'),
       api('?action=metrics').catch(() => null),
-      loadWatchLog()
+      loadWatchLog(),
+      loadUnderstanding()
     ]);
     partners = res.partners || [];
     metricsConfigured = met ? !!met.configured : null;
