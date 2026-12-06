@@ -19,6 +19,7 @@ import { isProposeAction, execReadTool, validateProposal } from './_lib/marginAc
 import { getAgent } from './_lib/agentRegistry.js';
 import claudePkg from './_lib/claude.js';
 import booksTools from './_lib/booksTools.js';
+import settingsTools from './_lib/settingsTools.js';
 import topicsPkg from '../app/js/margyn-topics.js';
 import trackPkg from './_lib/track.js';
 import watchPkg from './_lib/margynWatch.js';
@@ -278,6 +279,9 @@ export default async function handler(req, res) {
   }
 
   const system = buildSystemPrompt(context, agent, { inPanel });
+  // What this person asked Margyn to remember ("reply in Hindi", "don't mention GST"): every reply follows it.
+  const wishText = await settingsTools.wishesBlock(user.id, settingsTools.whoFromApp(user).key);
+  if (wishText) system.push({ type: 'text', text: wishText.trim() });
   // Cache the tool list and the fixed instructions: they're the same on every
   // turn, and with the panel's screen tools they're most of the input.
   const withCache = (list) => list.map((t, i) => i === list.length - 1 ? Object.assign({}, t, { cache_control: { type: 'ephemeral' } }) : t);
@@ -387,6 +391,7 @@ export default async function handler(req, res) {
           const tt = Date.now();
           const out = !toolNames.has(tu.name) ? { error: 'Unknown tool ' + tu.name }
             : booksTools.has(tu.name) ? await booksTools.exec(tu.name, tu.input, user.id, user.member ? user.member.permissions : null)
+            : settingsTools.has(tu.name) ? await settingsTools.exec(tu.name, tu.input, settingsTools.whoFromApp(user), { surface: inPanel ? 'panel' : 'chat' })
             : await execReadTool(tu.name, tu.input, user.id);
           tmark('tool ' + tu.name, Date.now() - tt);
           if (STEP_LABELS[tu.name]) steps.push(STEP_LABELS[tu.name]);
@@ -473,6 +478,10 @@ function lastUserText(msgs) {
 async function handleBooks(req, res, user) {
   if (req.method !== 'POST') { res.status(405).json({ error: 'Method not allowed' }); return; }
   const { tool, input } = req.body || {};
+  if (typeof tool === 'string' && settingsTools.has(tool)) {
+    res.status(200).json(await settingsTools.exec(tool, input && typeof input === 'object' ? input : {}, settingsTools.whoFromApp(user), { surface: 'voice' }));
+    return;
+  }
   if (typeof tool !== 'string' || !booksTools.has(tool)) { res.status(400).json({ error: 'unknown tool' }); return; }
   const out = await booksTools.exec(tool, input && typeof input === 'object' ? input : {}, user.id, user.member ? user.member.permissions : null);
   res.status(200).json(out);
@@ -507,12 +516,32 @@ async function handleNav(req, res, user) {
 // GET ?action=watch: { mode, signals }. POST { op: 'mode', mode } | { op: 'mute', key | kind, unmute } | { op: 'send_now' }.
 async function handleWatch(req, res, user) {
   try {
-    if (req.method === 'GET') { res.status(200).json(await watchPkg.signals(user.id)); return; }
+    const who = settingsTools.whoFromApp(user);
+    if (req.method === 'GET') {
+      const out = await watchPkg.signals(user.id);
+      // Which updates and when (6 Dec 2026), and what this person asked Margyn to remember.
+      try {
+        const prof = await selectRows('profiles', `select=preferences&id=eq.${user.id}&limit=1`);
+        const prefs = (prof[0] && prof[0].preferences) || {};
+        out.schedule = settingsTools.scheduleOf(prefs);
+        out.wishes = settingsTools.wishesOf(prefs, who.key).map((w) => ({ id: w.id, text: w.text, at: w.at }));
+      } catch (e) { /* the page works without them */ }
+      res.status(200).json(out); return;
+    }
     if (req.method !== 'POST') { res.status(405).json({ error: 'Method not allowed' }); return; }
+    // Anyone may drop their own standing wishes.
+    if ((req.body || {}).op === 'forget') { res.status(200).json(await settingsTools.exec('forget_this', { id: String(req.body.id || '').slice(0, 20) }, who, { surface: 'app' })); return; }
     // Changing what Margyn sends is the owner's call (or someone they let edit).
     if (user.member && !(user.member.permissions || []).includes('edit')) { res.status(403).json({ error: 'Only the account owner can change Margyn\'s WhatsApp updates.' }); return; }
     const b = req.body || {};
     if (b.op === 'mode') { res.status(200).json({ mode: await watchPkg.setMode(user.id, String(b.mode || '')) }); return; }
+    if (b.op === 'schedule') {
+      const input = {};
+      for (const k of ['morning', 'midday', 'evening']) if (typeof b[k] === 'boolean') input[k] = b[k];
+      if (Array.isArray(b.quiet_days)) input.quiet_days = b.quiet_days.map(String).slice(0, 7);
+      const r = await settingsTools.exec('change_my_updates', input, Object.assign({}, who, { owner: true }), { surface: 'app' });
+      res.status(r.error ? 400 : 200).json(r); return;
+    }
     if (b.op === 'mute') { res.status(200).json(await watchPkg.mute(user.id, { key: b.key ? String(b.key).slice(0, 200) : null, kind: b.kind ? String(b.kind).slice(0, 40) : null, unmute: !!b.unmute })); return; }
     // "Preview today's update": shows the message the owner would get next. It never re-sends to the owner
     // and records nothing (it used to force a re-send, which is how the same three points went out twice).
@@ -989,6 +1018,8 @@ const REALTIME_TOOLS = [
 // the pause/resume in the handler above.
 // Voice gets the books tools too (run through ?action=books from the browser, 23-voice-tools.js).
 REALTIME_TOOLS.push(...booksTools.realtimeDefs());
+// And the settings it changes by being asked (updates, standing wishes, can't-do-yet; settingsTools.js).
+REALTIME_TOOLS.push(...settingsTools.TOOLS.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema })));
 
 const APP_TOOL_KEEP = ['navigate', 'search_app', 'get_screen', 'get_overview', 'query_parties', 'open_party', 'filter_list', 'get_cash', 'get_gst', 'get_margin',
   'get_inbox', 'show_view', 'show_note', 'sync_source', 'get_sources', 'fill_form', 'save_form', 'clear_workspace', 'show_table', 'show_chart', 'run_command', 'close', 'scroll',
@@ -1042,7 +1073,7 @@ async function handleRealtimeSession(req, res, user) {
   // switches back if quality ever needs it.
   const model = process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-mini';
   try {
-    const instructions = buildRealtimeInstructions(context, screen, cleanRecent(recent));
+    const instructions = buildRealtimeInstructions(context, screen, cleanRecent(recent)) + await settingsTools.wishesBlock(user.id, settingsTools.whoFromApp(user).key);
     // No transcription prompt: on background noise the transcriber was
     // repeating the prompt's vocabulary back as if the user had said it
     // (invented customer names, "Indian business finance conversation...").

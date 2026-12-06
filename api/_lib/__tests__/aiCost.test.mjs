@@ -155,6 +155,8 @@ const { runLlmTier } = require('../closeCollectionsLlmTier.js');
 console.log('5. WhatsApp agent');
 const { runConversation } = require('../whatsappAgent.js');
 {
+  // The reader's own call (Haiku, no reasoning, cached instructions) is checked in reader.test.js; here only the reply's.
+  process.env.READER_MODE = 'off';
   reset();
   const bills = Array.from({ length: 200 }, (_, i) => ({ party_name: 'Party ' + i, closing_balance: 1000 + i, due_date: new Date(Date.now() - (i % 120) * 86400000).toISOString().slice(0, 10), direction: 'receivable' }));
   supabase = (path) => {
@@ -175,6 +177,8 @@ const { runConversation } = require('../whatsappAgent.js');
   check('same cached prefix on both calls', JSON.stringify(claudeBodies[0].system) === JSON.stringify(second.system) && JSON.stringify(claudeBodies[0].tools) === JSON.stringify(second.tools));
   check('ledger tool: capped list of 200, ageing totals present', result && Array.isArray(result.open_receivables) && result.open_receivables.length < 200 && result.ageing && /of 200/.test(result.showing || ''), result && JSON.stringify(Object.keys(result)));
 }
+
+delete process.env.READER_MODE;
 
 // ---- 6. import mapper -----------------------------------------------------
 console.log('6. import mapper');

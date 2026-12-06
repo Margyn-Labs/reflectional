@@ -470,19 +470,36 @@ async function handleConversationalInbound(res, textEvent) {
     }
   }
 
-  if (!sender.perms.ask) {
-    await sendNotAllowed(textEvent.from, sender, 'ask Margyn questions');
-    touchMember(sender.member);
-    if (!res.headersSent) res.status(200).json({ received: true, forbidden: true });
-    return;
-  }
+  // A Confirm card waiting for this number: a typed "haan kar do" / "go ahead" / "rehne do" can answer it now
+  // (reader.js decides with the old yes/no words as a second opinion; a yes alone needs both to agree or a very
+  // sure read of a short reply, otherwise Margyn asks). Before 6 Dec 2026 only the exact button label counted.
+  let pendingCard = null;
+  try {
+    let p = await marginActions.findPendingAction(matches[0].id, [textEvent.contextMessageId, textEvent.contextGsId]);
+    if (!p) p = await marginActions.findLatestPendingAction(matches[0].id, 30, textEvent.from);
+    if (p) {
+      pendingCard = {
+        summary: p.human_summary || (p.payload && p.payload.human_summary) || String(p.action_type || '').replace(/_/g, ' '),
+        resolve: async (decision) => {
+          if (!canDecide(sender, p, decision)) await sendNotAllowed(textEvent.from, sender, 'confirm changes');
+          else await resolveActionReply(matches[0].id, textEvent.from, p, decision, sender);
+        }
+      };
+    }
+  } catch (err) { console.error('whatsapp webhook: pending card lookup failed', err.message); }
 
+  // No Ask permission: the reader still runs, so they can stop or change their own updates or answer a card;
+  // anything else gets the "not set up for questions" note.
+  const canAsk = !!sender.perms.ask;
   try {
     await runConversation({
       profileId: matches[0].id,
       fromPhone: textEvent.from,
       sender: senderForAgent(sender),
       canAct: sender.perms.act,
+      canAsk,
+      pending: pendingCard,
+      notAllowed: () => sendNotAllowed(textEvent.from, sender, 'ask Margyn questions'),
       text: textEvent.text,
       wamid: textEvent.wamid,
       contextMessageId: textEvent.contextMessageId
@@ -843,6 +860,12 @@ async function handleChaseReply(res, target, textEvent, rawPayload) {
   } catch (e) {
     classified = { intent: 'unclear', promise_date: null, promise_amount: null, classified_by: 'rule' };
   }
+  // The AI and the rules on this customer reply, for the Ops Console's "how Margyn understood" counts.
+  require('./_lib/reader').log({
+    user_id: target.user_id, surface: 'chase', mode: 'live', message: text.slice(0, 600),
+    rules_wish: classified.rules_intent || null, ai_wish: classified.ai_intent || null, ai_sure: classified.ai_sure,
+    act: classified.intent, by: classified.classified_by, agreed: !!(classified.ai_intent && classified.ai_intent === classified.rules_intent)
+  }).catch(() => {});
 
   let config = {};
   try {

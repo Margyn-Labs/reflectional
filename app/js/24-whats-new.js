@@ -16,6 +16,21 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-12-06-say-it-your-way', date:'6 Dec 2026', title:'Tell Margyn what you want, in your own words',
+    items:[
+      { t:'No keywords, ever', what:'Margyn now reads every WhatsApp message for what you mean, in English, Hindi or Hinglish, typos and all. “Bas karo”, “not today please” or “too many messages” pause your updates. If Margyn isn’t sure, it asks you one short question instead of guessing.',
+        how:'Just text Margyn on WhatsApp the way you’d text a person.' },
+      { t:'Choose which updates you get', what:'Keep only the morning update, drop the short ones during the day, or have no updates on Sundays. Change it by asking Margyn, or with the new switches under WhatsApp updates.',
+        how:'On WhatsApp, say <b>“only mornings please”</b> or <b>“nothing on Sundays”</b>. In the app, open <b>Conversations</b> and use <b>Which updates</b> and <b>No updates on</b>.' },
+      { t:'Margyn remembers how you like things', what:'Tell Margyn once, for example “reply in Hindi”, “keep it short” or “don’t mention GST”, and it follows that on WhatsApp, in chat and on voice calls. You can see and remove these under WhatsApp updates in Conversations.',
+        how:'Say <b>“from now on, reply in Hindi”</b> to Margyn anywhere. Ask <b>“what have you remembered?”</b> to see the list.' },
+      { t:'Say yes or no to a change in words', what:'When Margyn offers a change on a Confirm card, you can reply “haan kar do” or “leave it” instead of tapping. Nothing changes unless it’s clear you said yes.',
+        how:'Reply to the card in your own words, or tap Confirm / Cancel as before.' },
+      { t:'Customer replies read properly', what:'When a customer replies to a payment reminder with “not paid yet” or “will pay Friday”, Margyn no longer treats it as paid. Reminders stop only when the customer clearly says they’ve paid.',
+        how:'Nothing to do. You’ll see the right status under Reminders.' }
+    ]
+  },
+  {
     id:'2026-11-28-margyn-in-claude', date:'28 Nov 2026', title:'Use Margyn inside Claude',
     items:[
       { t:'Add Margyn to Claude', what:'If you use Claude (claude.ai or the Claude app), you can now add Margyn as a connector. Ask Claude anything about your sales, cash, dues, margins, forecast or Pulse Score; have it make a board pack in PowerPoint, an MIS in Excel or an investor update from your own books; and have it remind customers or approve imports. Claude always shows you exactly what it will do and waits for your yes. Team members get only what their role allows. Remove the connection any time on the same page.',

@@ -33,7 +33,7 @@ const parties = ['Sun Pharma Laboratories Ltd', 'Sharma Traders', 'Mehta & Sons'
   check('every group tool is a real tool', [...grouped].every(n => all.has(n)), [...grouped].filter(n => !all.has(n)));
   check('every real tool sits in a group', [...all].every(n => grouped.has(n)), [...all].filter(n => !grouped.has(n)));
   check('propose_action is in the change group', R.GROUPS.change.tools.includes('propose_action'));
-  check('chat has no panel or WhatsApp-only groups', R.groupsFor('chat').join() === 'books,change,chase,imports');
+  check('chat has no panel or WhatsApp-only groups', R.groupsFor('chat').join() === 'books,change,chase,imports,settings');
   check('panel adds screen and show, WhatsApp adds relay', R.groupsFor('panel').includes('screen') && R.groupsFor('panel').includes('show') && R.groupsFor('whatsapp').includes('relay') && !R.groupsFor('panel').includes('relay'));
   check('Choice sizes are within Jev limits', Object.values(R.questions('panel')).every(q => q.type !== 'choice' || (Object.keys(q.criteria).length >= 2 && Object.keys(q.criteria).length <= 255)));
 
@@ -68,7 +68,7 @@ const parties = ['Sun Pharma Laboratories Ltd', 'Sharma Traders', 'Mehta & Sons'
   check('other groups need 0.4', !d({ g_chase: NO(0.3), g_books: NO(0.9) }, 'uska kya hua').groups.includes('chase') && d({ g_chase: NO(0.45), g_books: NO(0.9) }, 'uska kya hua').groups.includes('chase'));
   check('a missing Noul counts as needed', d({ g_imports: undefined, g_books: NO(0.9) }, 'uska kya hua').groups.includes('imports'));
   check('nothing picked -> full tool set', d({}, 'what can you do').full);
-  check('every group picked -> full', d({ g_books: NO(1), g_change: NO(1), g_chase: NO(1), g_imports: NO(1) }, 'x y').full);
+  check('every group picked -> full', d({ g_books: NO(1), g_change: NO(1), g_chase: NO(1), g_imports: NO(1), g_settings: NO(1) }, 'x y').full);
 
   // small talk
   const talk = (text, o = {}) => d(Object.assign({ talk: CH('greeting', 0.97) }, o), text).why === 'talk';

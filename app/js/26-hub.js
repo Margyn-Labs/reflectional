@@ -166,7 +166,7 @@ function mgHubWatchControls(){
   if(!w.ready) note = 'Keeping a history of these needs one setup step on Margyn’s side. They still show here.';
   else if(mode === 'off') note = 'Nothing is texted to anyone. Margyn still lists what it noticed here.';
   else if(mode === 'preview') note = 'Updates go only to the Margyn team’s test phone, ' + when + '. ' + (w.owner_name || 'The owner') + ' gets nothing until you pick “Send to ' + mgHubOwnerLabel(w) + '”.';
-  else note = w.has_number ? 'Margyn texts ' + mgHubOwnerLabel(w) + ': ' + when + '. Never more than four short updates in a day. Reply STOP ALERTS to pause.' : 'Add a WhatsApp number under Settings first, then Margyn can text it.';
+  else note = w.has_number ? 'Margyn texts ' + mgHubOwnerLabel(w) + ': ' + when + '. Never more than four short updates in a day. To pause or change them, just tell Margyn on WhatsApp in your own words.' : 'Add a WhatsApp number under Settings first, then Margyn can text it.';
   if(mode !== 'off' && w.ready && !w.template_ready) note += ' Until Margyn’s WhatsApp template is approved, messages only go out within 24 hours of the last message to Margyn.';
   const pv = mgHub.preview;
   const last = ((w.deliveries || []).filter(d => d.sent_to === 'owner' || d.sent_to === 'preview'))[0];
@@ -175,11 +175,34 @@ function mgHubWatchControls(){
     ? '<p class="mg-fine">Margyn can’t yet confirm that updates arrive (one setup step on Margyn’s side).</p>'
     : lt ? '<p class="mg-fine"><span class="mg-bdg ' + lt.cls + '">Last update</span> ' + escapeHtml(lt.text) + '</p>' : '';
   return '<div class="mg-panel-b mg-hub-watch"><span class="mg-hub-lbl">WhatsApp updates</span>' + seg +
+    mgHubScheduleHtml(w, mode) +
     mgBtn('Preview today’s update', 'data-hub-send') +
     '<p class="mg-fine">' + escapeHtml(note) + '</p>' + deliveryLine +
     mgHubRunsHtml(w) +
     (pv ? '<div class="mg-hub-preview"><div class="mg-li-s">' + escapeHtml(pv.note) + '</div><pre style="white-space:pre-wrap;font:inherit;margin:6px 0 0">' + escapeHtml(pv.text) + '</pre></div>' : '') +
     '</div>';
+}
+
+/* Which updates, and quiet days (6 Dec 2026): the same settings Margyn changes when asked on WhatsApp ("only mornings",
+   "nothing on Sundays"). Shown only while updates are on. Then what Margyn remembers for this person, with Remove. */
+const MG_HUB_PICK = [['morning', 'Morning'], ['midday', 'During the day'], ['evening', 'Evening']];
+const MG_HUB_DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
+function mgHubScheduleHtml(w, mode){
+  const sc = w.schedule;
+  let html = '';
+  if(sc && mode !== 'off'){
+    html += '<div class="mg-fine" style="margin-top:8px">Which updates</div><div class="mg-seg" role="group" aria-label="Which updates">'
+      + MG_HUB_PICK.map(([k, l]) => '<button type="button" data-hub-slot="' + k + '" aria-pressed="' + (sc[k] ? 'true' : 'false') + '" class="' + (sc[k] ? 'on' : '') + '">' + l + '</button>').join('') + '</div>'
+      + '<div class="mg-fine" style="margin-top:8px">No updates on</div><div class="mg-seg" role="group" aria-label="Days with no updates">'
+      + MG_HUB_DAYS.map(([k, l]) => { const q = (sc.quiet_days || []).includes(k); return '<button type="button" data-hub-quiet="' + k + '" aria-pressed="' + q + '" class="' + (q ? 'on' : '') + '">' + l + '</button>'; }).join('') + '</div>';
+  }
+  const wishes = w.wishes || [];
+  if(wishes.length){
+    html += '<div class="mg-fine" style="margin-top:10px">What Margyn remembers for you</div><ul style="list-style:none;padding:0;margin:4px 0 0">'
+      + wishes.map(x => '<li class="mg-li-s" style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0">' + escapeHtml(x.text)
+        + ' <button type="button" class="mg-link" data-hub-forget="' + escapeHtml(x.id) + '">Remove</button></li>').join('') + '</ul>';
+  }
+  return html;
 }
 
 function mgHubNoticed(){
@@ -265,6 +288,22 @@ document.addEventListener('click', async e => {
     }
     try { await mgHubWatchPost({ op:'mode', mode }); mgHub.watch = Object.assign({}, mgHub.watch, { mode });
       toast(mode === 'off' ? 'Updates are off' : mode === 'on' ? 'Margyn will text ' + mgHubOwnerLabel(w) : 'Updates go to the Margyn team’s test phone only'); }
+    catch(err){ toast(err.message, { kind:'bad' }); }
+    mgHubRender(); return;
+  }
+  const sl = e.target.closest('[data-hub-slot], [data-hub-quiet]');
+  if(sl && mgHub.watch && mgHub.watch.schedule){
+    const sc = mgHub.watch.schedule, body = { op:'schedule' };
+    if(sl.hasAttribute('data-hub-slot')){ const k = sl.getAttribute('data-hub-slot'); body[k] = !sc[k];
+      if(!body[k] && MG_HUB_PICK.filter(([x]) => x !== k).every(([x]) => !sc[x])){ toast('To stop every update, pick Off above.', { kind:'bad' }); return; } }
+    else { const d = sl.getAttribute('data-hub-quiet'), q = new Set(sc.quiet_days || []); q.has(d) ? q.delete(d) : q.add(d); body.quiet_days = [...q]; }
+    try { const r = await mgHubWatchPost(body); if(r.schedule) mgHub.watch.schedule = r.schedule; toast(r.reply ? r.reply.replace(/^Done\. /, '').replace(/ Tell me any time.*$/, '') : 'Saved'); }
+    catch(err){ toast(err.message, { kind:'bad' }); }
+    mgHubRender(); return;
+  }
+  const fg = e.target.closest('[data-hub-forget]');
+  if(fg){
+    try { await mgHubWatchPost({ op:'forget', id:fg.getAttribute('data-hub-forget') }); mgHub.watch.wishes = (mgHub.watch.wishes || []).filter(x => x.id !== fg.getAttribute('data-hub-forget')); toast('Margyn has forgotten that'); }
     catch(err){ toast(err.message, { kind:'bad' }); }
     mgHubRender(); return;
   }

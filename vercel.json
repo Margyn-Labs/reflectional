@@ -79,6 +79,10 @@
     {
       "path": "/api/ops?action=cron-cfo-pack",
       "schedule": "30 2 * * *"
+    },
+    {
+      "path": "/api/ops?action=cron-reader-eval",
+      "schedule": "0 23 * * *"
     }
   ],
   "functions": {
@@ -87,6 +91,7 @@
     "api/shopify.js": { "maxDuration": 300 },
     "api/whatsapp.js": { "maxDuration": 300 },
     "api/reconcile.js": { "maxDuration": 300 },
-    "api/tally.js": { "maxDuration": 60 }
+    "api/tally.js": { "maxDuration": 60 },
+    "api/ops.js": { "maxDuration": 60 }
   }
 }
