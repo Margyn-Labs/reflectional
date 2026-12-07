@@ -311,6 +311,15 @@ const b64u = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replac
   check('loopback any port (Claude Code / Desktop)', M._test.sameRedirect('http://localhost:3333/callback', 'http://localhost:51234/callback') && !M._test.sameRedirect('https://a.com/cb', 'https://a.com/cb2'));
 
   server.close();
-  console.log(`\n${pass} passed, ${fail} failed`);
+  {
+  // Rate limit per key (7 Dec 2026)
+  const T = require('../mcpServer')._test;
+  const who = { tokenId: 'rate-test' }; let over = false;
+  for (let i = 0; i < T.RATE_PER_MIN; i++) over = over || T.overRate(who, 1000 + i);
+  check('rate: a full minute of calls goes through', !over);
+  check('rate: one more in the same minute is held', T.overRate(who, 2000));
+  check('rate: a minute later it works again', !T.overRate(who, 70000));
+}
+console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); server.close(); process.exit(1); });

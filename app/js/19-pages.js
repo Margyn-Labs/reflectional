@@ -621,7 +621,7 @@ function mgRenderAudit(){
   const q = mgMoneyQ.trim().toLowerCase();
   // Who did it (ledger_events.actor_name + channel, 2026-09-30). Older rows
   // were written before this was recorded.
-  const CH = { app:'in the app', voice:'by voice', whatsapp:'on WhatsApp', agent:'by an agent', import:'by import' };
+  const CH = { app:'in the app', voice:'by voice', whatsapp:'on WhatsApp', agent:'by an agent', import:'by import', claude:'in Claude' };
   const who = e => e.actor_name ? e.actor_name + (e.channel && CH[e.channel] ? ' · ' + CH[e.channel] : '') : '—';
   const isTeam = e => e.entity_type === 'person';
   const searched = ev.filter(e => !q || [e.party_name, e.event, e.entity_type, e.note, e.source, e.actor_name].join(' ').toLowerCase().includes(q));
