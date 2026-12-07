@@ -141,6 +141,12 @@ function renderSettingsView(){
   mount.innerHTML =
     '<div class="set-block"><h3>App logins</h3><div class="set-card" id="setTeamMount"></div></div>' +
     '<div class="set-block"><h3>People on WhatsApp</h3><div class="set-card" id="setPeopleMount"></div></div>' +
+    // Margyn as a Claude connector (api/_lib/mcpServer.js, 28 Nov 2026): the address to paste, and the page that lists connections.
+    '<div class="set-block"><h3>Use Margyn in Claude</h3><div class="set-card">' +
+      '<div class="set-row"><span>Claude connector<span class="set-desc">Ask Claude about your books, get board packs and MIS made from your figures, and have it remind customers when you say yes. In Claude: Settings → Connectors → Add custom connector, name it Margyn, paste this address, then Connect and Allow.</span></span>' +
+        '<span style="display:flex; gap:8px; align-items:center;"><span class="mono" style="font-size:12px; color:var(--text-2);">https://www.margynlabs.com/mcp</span><button class="btn-ghost" type="button" id="setCopyMcp">Copy</button></span></div>' +
+      '<div class="set-row"><span>Your Claude connections<span class="set-desc">See which Claude apps are connected and remove any of them.</span></span><a class="btn-ghost" href="/connect-claude.html" target="_blank" rel="noopener">Open</a></div>' +
+    '</div></div>' +
     '<div class="set-block"><h3>Notifications</h3><div class="set-card">' +
       '<div class="set-row"><span>Weekly email digest<span class="set-desc">A short summary of your Pulse Score and open items, once a week.</span></span>' +
         '<span class="rd-tag">Coming</span></div>' +
@@ -193,6 +199,8 @@ function renderSettingsView(){
   bind('setGoAgents', 'agents'); bind('setGoConnections', 'connectors'); bind('setGoProfile', 'profile');
   renderPeopleMounts(true);
   if(typeof mgRenderTeam === 'function') mgRenderTeam(true);
+  const cp = document.getElementById('setCopyMcp');
+  if(cp) cp.addEventListener('click', async () => { try { await navigator.clipboard.writeText('https://www.margynlabs.com/mcp'); toast('Address copied', { sub:'Paste it in Claude under Add custom connector' }); } catch(e){ toast('Copy didn’t work: select the address and copy it', { kind:'bad' }); } });
   const del = document.getElementById('setDeleteAccount');
   if(del) del.addEventListener('click', () => { if(typeof confirmAccountDelete === 'function') confirmAccountDelete(); });
 }

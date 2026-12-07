@@ -297,6 +297,19 @@ async function whoFor(req, deps) {
   while (_keys.size > 500) _keys.delete(_keys.keys().next().value);
   return who;
 }
+// Per key: at most RATE_PER_MIN tool calls a minute (in memory, per instance). Generous for a person working in Claude,
+// a stop for a runaway loop. MCP_RATE_PER_MIN in Vercel changes it.
+const RATE_PER_MIN = Number(process.env.MCP_RATE_PER_MIN) || 60;
+const _rate = new Map();
+function overRate(who, now) {
+  const k = who.tokenId || who.authId;
+  const mine = (_rate.get(k) || []).filter((t) => now - t < 60000);
+  if (mine.length >= RATE_PER_MIN) { _rate.set(k, mine); return true; }
+  mine.push(now); _rate.set(k, mine);
+  if (_rate.size > 2000) _rate.clear();
+  return false;
+}
+
 function noteUse(who, deps) {
   who.calls = (who.calls || 0) + 1;
   deps.updateRows('mcp_tokens', `id=eq.${who.tokenId}`, { last_used_at: new Date(deps.now()).toISOString(), calls: who.calls }).catch(() => {});
@@ -363,6 +376,7 @@ async function rpc(msg, who, deps) {
       const isMore = typeof name === 'string' && deps.mcpTools.NAMES.has(name);
       const isSetting = typeof name === 'string' && settingsList(deps.settingsTools).some((t) => t.name === name);
       if (!isBooks && !isMore && !isSetting) return err(-32602, 'Unknown tool: ' + String(name));
+      if (overRate(who, deps.now())) return ok({ content: [{ type: 'text', text: 'Too many requests to Margyn in the last minute. Wait a minute and try again.' }], isError: true });
       noteUse(who, deps);
       const asWho = () => ({ accountId: who.accountId, key: who.perms ? 'login:' + who.authId : 'owner', owner: !who.perms || !!who.perms.edit || (Array.isArray(who.perms) && who.perms.includes('edit')), memberId: null });
       const out = isBooks ? await deps.booksTools.exec(name, args, who.accountId, who.perms)
@@ -460,4 +474,4 @@ async function handle(req, res, deps) {
   return send(res, 404, { error: 'Not found' });
 }
 
-module.exports = { handle, handles, _test: { sign, unsign, goodRedirect, sameRedirect, readClient, toolList, rpc, _keys } };
+module.exports = { handle, handles, _test: { sign, unsign, goodRedirect, sameRedirect, readClient, toolList, rpc, _keys, _rate, overRate, RATE_PER_MIN } };

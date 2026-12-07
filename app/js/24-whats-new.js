@@ -16,6 +16,13 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-12-07-claude-from-settings', date:'7 Dec 2026', title:'Connect Margyn to Claude from Settings',
+    items:[
+      { t:'Margyn in Claude, one click away', what:'Settings now has a Use Margyn in Claude section with the address to paste into Claude and a link to see or remove your Claude connections. Changes made through Claude show as “in Claude” in the audit trail, and Claude can now change your WhatsApp updates and remember your preferences too.',
+        how:'Open <b>Settings → Use Margyn in Claude</b>, click <b>Copy</b>, then in Claude open <b>Settings → Connectors → Add custom connector</b>, paste it, click Connect and Allow.' }
+    ]
+  },
+  {
     id:'2026-12-06-say-it-your-way', date:'6 Dec 2026', title:'Tell Margyn what you want, in your own words',
     items:[
       { t:'No keywords, ever', what:'Margyn now reads every WhatsApp message for what you mean, in English, Hindi or Hinglish, typos and all. “Bas karo”, “not today please” or “too many messages” pause your updates. If Margyn isn’t sure, it asks you one short question instead of guessing.',
