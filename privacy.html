@@ -71,7 +71,7 @@
 <div class="wrap">
   <div class="doc-eyebrow">Legal</div>
   <h1>Privacy Policy</h1>
-  <div class="doc-meta">Effective from 20 July 2026 · Last updated 23 September 2026 · Margyn Labs Pvt Ltd</div>
+  <div class="doc-meta">Effective from 20 July 2026 · Last updated 7 December 2026 · Margyn Labs Pvt Ltd</div>
   <div class="callout warn"><strong>Draft notice:</strong> this policy is a first draft prepared for the pilot and has not yet been reviewed by counsel. It will be finalized before Margyn is generally available.</div>
 
   <div class="doc-intro">
@@ -130,6 +130,16 @@
     <tr><td>Vercel</td><td>Application hosting</td><td>Standard web request logs</td></tr>
   </table>
   <p>Each of these providers is a data processor acting on our instructions, not an independent owner of your data. As we add bank (Account Aggregator) and GST (GSP) connectivity, this table will be updated before those integrations go live.</p>
+
+  <h2 id="claude"><span class="num">05a</span>Using Margyn inside Claude</h2>
+  <p>You can connect Margyn to your own Claude account (claude.ai, the Claude apps, or Claude Code) so Claude can answer questions from your books. This is optional and only starts when you sign in to Margyn on our <a href="connect-claude.html">Connect Claude</a> page and click Allow.</p>
+  <ul>
+    <li><strong>What Claude can see:</strong> only the business you chose when you clicked Allow, and only what your role in that business lets you see. Claude receives the answers to the questions it asks Margyn: for example totals by month, open invoices and bills with customer and supplier names, cash and loan balances, your Pulse Score and forecasts.</li>
+    <li><strong>Your conversation stays with Claude:</strong> Margyn does not receive or store your Claude conversations, Claude's memory, or files you share with Claude. Those are handled by Anthropic under your own Claude account and Anthropic's privacy policy.</li>
+    <li><strong>What Margyn keeps about the connection:</strong> the app name, when it was connected and last used, how many requests it made, and a scrambled (hashed) copy of its key, never the key itself. Each Claude connection is limited to 60 requests a minute.</li>
+    <li><strong>Changes only with your yes:</strong> Claude can prepare an action, such as a WhatsApp payment reminder to one of your customers or marking an item in Margyn as paid, but nothing happens until you say yes in the conversation. Each one is recorded in your Audit log, marked "in Claude". Claude cannot move money, make payments or change entries in Tally, Zoho Books or Odoo. When you ask, Claude can also change your own Margyn update settings (for example which updates you get and when) or remember a preference; you can see and undo these in the app.</li>
+    <li><strong>Removing it:</strong> remove the connection on the <a href="connect-claude.html">Connect Claude</a> page, or remove Margyn in Claude's connector settings. A removed connection stops working at once. Sign-in keys also expire on their own if unused.</li>
+  </ul>
 
   <h2><span class="num">06</span>The Financing tab, specifically</h2>
   <p>Margyn is not a lender and does not currently have a signed agreement with any lending partner. If you submit the Financing tab's interest form, you are consenting to us storing your business's Pulse Score and vitals and sharing them with a lending partner <strong>only once one is formally onboarded</strong>, and only for the purpose of a funding introduction. You can withdraw this consent at any time by emailing <a href="mailto:business@margynlabs.com">business@margynlabs.com</a>, and we will delete the associated lead record on request.</p>

@@ -76,14 +76,15 @@ const TOOLS = [
       required: ['type', 'human_summary'],
       additionalProperties: false
     },
-    annotations: { readOnlyHint: true }
+    // Writes a waiting action that does nothing until confirm_action, so not read-only, not destructive.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   },
   {
     name: 'confirm_action',
     title: 'Do the prepared action',
     description: 'Carry out an action prepared with propose_action, by its action_id. ONLY call this after the person has seen what will happen and clearly said yes in this conversation. It can send a WhatsApp message to a customer or change records in Margyn. Runs once; expires 30 minutes after it was prepared.',
     input_schema: { type: 'object', properties: { action_id: { type: 'string' } }, required: ['action_id'], additionalProperties: false },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false }
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   },
   {
     name: 'cancel_action',

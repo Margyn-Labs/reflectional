@@ -187,7 +187,9 @@ const b64u = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replac
   check('books tools + the rest listed', tools.length === realTools.TOOLS.length + MORE.TOOLS.length + 5 && tools.length === 31, tools.map((x) => x.name));
   check('every tool has a schema', tools.every((x) => x.inputSchema && x.inputSchema.type === 'object'));
   check('only confirm_action is destructive', tools.filter((x) => x.annotations.destructiveHint).map((x) => x.name).join() === 'confirm_action');
-  check('everything but confirm/cancel and the settings is read-only', tools.filter((x) => !x.annotations.readOnlyHint).map((x) => x.name).sort().join() === 'cancel_action,change_my_updates,confirm_action,forget_this,mute_update_topic,remember_this');
+  check('every tool has a title and a short name', tools.every((x) => x.title && x.annotations.title && x.name.length <= 64));
+  check('only confirm_action is destructive and reaches outside', tools.filter((x) => x.annotations.destructiveHint || x.annotations.openWorldHint).map((x) => x.name).join() === 'confirm_action');
+  check('everything but propose/confirm/cancel and the settings is read-only', tools.filter((x) => !x.annotations.readOnlyHint).map((x) => x.name).sort().join() === 'cancel_action,change_my_updates,confirm_action,forget_this,mute_update_topic,propose_action,remember_this');
   check('no duplicate names', new Set(tools.map((x) => x.name)).size === tools.length);
   r = await rpc(key, 'tools/call', { name: 'books_summary', arguments: { period: 'last_month' } });
   const text = r.body.result.content[0].text;
