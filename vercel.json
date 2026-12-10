@@ -1,4 +1,7 @@
 {
+  "redirects": [
+    { "source": "/agent/node.zip", "destination": "https://nodejs.org/dist/v22.12.0/node-v22.12.0-win-x64.zip", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/api/waitlist", "destination": "/api/ops?action=waitlist" },
     { "source": "/preview", "destination": "/preview.html" },
