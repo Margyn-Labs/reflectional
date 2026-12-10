@@ -50,6 +50,10 @@ function applyState(state) {
 
   if (!state.paired) {
     previousView = 'pair';
+    const note = document.getElementById('pair-reconnect');
+    if (note) note.classList.toggle('hidden', !state.keyRejected);
+    const companyIn = document.getElementById('input-company');
+    if (state.keyRejected && !companyIn.value && state.company) companyIn.value = state.company;
     if (viewSettings.classList.contains('hidden') === false) {
       // stay on settings if user is mid-edit there
     } else {

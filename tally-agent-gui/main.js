@@ -20,6 +20,32 @@ const { agent, config, tally, cloud } = require('./agent-lib');
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch (e) { autoUpdater = null; }
 
+/* Windows Smart App Control (Windows 11). When it is ON it blocks unsigned installers, and our agent is
+ * unsigned. An update closes the agent first and then runs the installer, so a blocked installer would
+ * leave the agent closed, and it would repeat on every restart. Seen on Varad's laptop 10 Dec 2026.
+ * We read the setting once at start, skip self-updates while it is ON, and send it with diagnostics
+ * (tally_installs.diagnostics.windows) so we can see it per customer before releasing an update. */
+const os = require('os');
+const { execFile } = require('child_process');
+let windowsInfo = null;
+function parseSmartAppControl(regOutput) {
+  const m = /VerifiedAndReputablePolicyState\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(String(regOutput || ''));
+  if (!m) return 'not_found'; // Windows 10, or older Windows 11: no Smart App Control
+  const v = parseInt(m[1], 16);
+  return v === 1 ? 'on' : v === 2 ? 'evaluation' : v === 0 ? 'off' : 'unknown_' + v;
+}
+function readWindowsInfo() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile('reg', ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\CI\\Policy', '/v', 'VerifiedAndReputablePolicyState'],
+      { timeout: 5000, windowsHide: true },
+      (err, out) => resolve({ build: os.release(), smart_app_control: parseSmartAppControl(err ? '' : out) }));
+  });
+}
+// Diagnostics carry the Windows facts (agent.js builds the rest; same cloud module instance).
+const sendHealth = cloud.health;
+cloud.health = (base, key, payload) => sendHealth(base, key, windowsInfo ? Object.assign({}, payload, { windows: windowsInfo }) : payload);
+
 let mainWindow = null;
 let tray = null;
 let syncTimer = null;
@@ -48,7 +74,12 @@ const runtimeState = {
   syncing: false,
   lastSyncAt: null,      // epoch ms
   lastSyncCount: null,   // number of ledgers on the last successful sync
-  lastSyncError: null    // string or null
+  lastSyncError: null,   // string or null
+  // Margyn refused this PC's install key (revoked, or a pairing replaced it). The key is KEPT and
+  // still retried every interval: the server also answers 401 when its own database lookup fails,
+  // so throwing the key away could disconnect every customer on one bad minute. We only show the
+  // pairing screen so the owner can type a fresh code; a later good sync or a new pairing clears it.
+  keyRejected: false
 };
 
 function addLog(msg) {
@@ -70,7 +101,8 @@ function broadcastState() {
 function getDisplayState() {
   const cfg = config.load();
   return {
-    paired: !!cfg.installKey,
+    paired: !!cfg.installKey && !runtimeState.keyRejected,
+    keyRejected: runtimeState.keyRejected,
     company: cfg.company || '',
     apiBase: cfg.apiBase,
     tallyHost: cfg.tallyHost,
@@ -109,6 +141,7 @@ async function doSync() {
     runtimeState.lastSyncAt = Date.now();
     runtimeState.lastSyncCount = count;
     runtimeState.lastSyncError = null;
+    runtimeState.keyRejected = false;
     const v = result && result.vouchers;
     const vtxt = !v ? 'no vouchers'
       : v.error ? 'vouchers skipped'
@@ -118,7 +151,8 @@ async function doSync() {
   } catch (e) {
     runtimeState.lastSyncError = e.message;
     if (e.code === 'unauthorized') {
-      addLog(`Sync failed — cloud rejected the install key. Re-pair from this window.`);
+      runtimeState.keyRejected = true;
+      addLog(`Margyn did not accept this computer's key. Type a new pairing code to reconnect.`);
     } else {
       addLog(`Sync failed: ${e.message}`);
     }
@@ -241,6 +275,8 @@ ipcMain.handle('margyn:pair', async (_evt, { code, company }) => {
   const cfg = config.load();
   try {
     const out = await agent.performPair({ code, company, cfg, onLog: addLog });
+    runtimeState.keyRejected = false;
+    runtimeState.lastSyncError = null;
     startSyncLoop();
     broadcastState();
     return { ok: true, company: out.company_name || company };
@@ -305,6 +341,7 @@ app.whenReady().then(() => {
   if (agent.setLogger) agent.setLogger(addLog); // agent's step-by-step lines land in Recent Activity
   if (cloud.onDirective) cloud.onDirective(onMargynDirective);
   addLog(`Margyn Tally Agent ${app.getVersion()} started.`);
+  readWindowsInfo().then((w) => { windowsInfo = w; }).catch(() => {});
   setupAutoUpdate();
 
   // On a fresh install (not paired yet) or a normal manual launch, show the
@@ -324,6 +361,11 @@ function setupAutoUpdate() {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('update-downloaded', (info) => {
+    if (windowsInfo && windowsInfo.smart_app_control === 'on') {
+      autoUpdater.autoInstallOnAppQuit = false;
+      addLog(`Update ${info.version} is ready, but Windows Smart App Control would block it, so this version keeps running. Margyn will help you update.`);
+      return;
+    }
     addLog(`Update ${info.version} downloaded. Installing it now; the agent restarts in a few seconds.`);
     const install = () => {
       if (runtimeState.syncing) { setTimeout(install, 30000); return; } // never cut a sync in half
