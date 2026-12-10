@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Margyn Tally Agent</title>
+<style>
+  :root { --ink:#14211b; --muted:#5d6b64; --line:#e3e8e5; --green:#2f8f4e; --red:#c0392b; --bg:#f6f7f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  .card { max-width:460px; margin:48px auto; background:#fff; border:1px solid var(--line); border-radius:14px; padding:26px 28px; }
+  h1 { font-size:18px; font-weight:600; margin:0 0 4px; display:flex; align-items:center; gap:8px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--green); display:inline-block; }
+  .dot.bad { background:var(--red); } .dot.busy { background:#d4a017; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  label { display:block; margin:14px 0 6px; font-weight:600; font-size:13px; }
+  input { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:9px; font:inherit; }
+  button { width:100%; margin-top:18px; padding:11px; border:0; border-radius:9px; background:var(--green); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button.link { background:none; color:var(--muted); width:auto; padding:0; margin-top:14px; font-weight:400; text-decoration:underline; }
+  button:disabled { opacity:.6; cursor:default; }
+  .row { display:flex; justify-content:space-between; padding:9px 0; border-bottom:1px solid var(--line); }
+  .row span:first-child { color:var(--muted); }
+  .err { color:var(--red); margin-top:12px; }
+  .note { background:#fdf3e7; border-radius:9px; padding:10px 12px; margin-bottom:6px; }
+  .log { margin-top:20px; background:#fafbfa; border:1px solid var(--line); border-radius:9px; padding:10px; height:180px; overflow:auto; font:12px/1.5 Consolas, monospace; color:#38443e; white-space:pre-wrap; }
+  .hidden { display:none; }
+  .foot { color:var(--muted); font-size:12px; margin-top:16px; text-align:center; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1><span id="dot" class="dot"></span> Margyn Tally Agent</h1>
+  <p class="sub" id="sub">Keeps your Tally books in Margyn up to date.</p>
+
+  <div id="v-locked" class="hidden">
+    <p class="err">Open this page from the <b>Margyn Tally Agent</b> shortcut on your desktop or Start menu.</p>
+  </div>
+
+  <div id="v-pair" class="hidden">
+    <p class="note hidden" id="reconnect">This computer needs to reconnect. In Margyn, click <b>Connect</b> on TallyPrime, then type the new code below.</p>
+    <p>In Margyn, open <b>Connectors → Connect Tally</b> and copy the pairing code.</p>
+    <label for="code">Pairing code</label>
+    <input id="code" placeholder="AB12-CD34" autocomplete="off">
+    <label for="company">Tally company name</label>
+    <input id="company" placeholder="Exactly as shown in Tally" autocomplete="off">
+    <button id="connect">Connect</button>
+    <p id="pair-err" class="err hidden"></p>
+  </div>
+
+  <div id="v-main" class="hidden">
+    <div class="row"><span>Company</span><span id="k-company">—</span></div>
+    <div class="row"><span>Last sync</span><span id="k-last">Never</span></div>
+    <div class="row"><span>Ledgers synced</span><span id="k-count">—</span></div>
+    <button id="sync">Sync now</button>
+    <p id="sync-err" class="err hidden"></p>
+    <button class="link" id="show-settings">Settings</button>
+  </div>
+
+  <div id="v-settings" class="hidden">
+    <label for="host">Tally address</label><input id="host">
+    <label for="port">Tally port</label><input id="port">
+    <label for="interval">Sync every (minutes)</label><input id="interval">
+    <button id="save">Save</button>
+    <button class="link" id="test">Test Tally connection</button>
+    <button class="link" id="back" style="margin-left:16px">Back</button>
+  </div>
+
+  <div class="log" id="log"></div>
+  <p class="foot" id="foot"></p>
+</div>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var token = q.get('t') || localStorage.getItem('margynAgentToken') || '';
+  if (q.get('t')) { localStorage.setItem('margynAgentToken', q.get('t')); history.replaceState(null, '', '/'); }
+  var $ = function (id) { return document.getElementById(id); };
+  var view = null, settingsOpen = false;
+  function show(v) { ['v-locked', 'v-pair', 'v-main', 'v-settings'].forEach(function (x) { $(x).classList.toggle('hidden', x !== v); }); view = v; }
+  function api(method, path, data) {
+    return fetch(path, { method: method, headers: { 'Content-Type': 'application/json', 'X-Margyn-Token': token }, body: data ? JSON.stringify(data) : undefined })
+      .then(function (r) { if (r.status === 401) throw new Error('locked'); return r.json(); });
+  }
+  function fmt(ms) { if (!ms) return 'Never'; var d = new Date(ms); return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); }
+  function apply(s) {
+    $('foot').textContent = 'Version ' + s.version + ' · runs on this computer only';
+    var dot = $('dot'); dot.className = 'dot' + (s.syncing ? ' busy' : (s.lastSyncError || !s.paired) ? ' bad' : '');
+    $('log').textContent = s.logs.map(function (l) { return new Date(l.ts).toLocaleTimeString('en-IN') + '  ' + l.msg; }).join('\n');
+    $('log').scrollTop = 1e9;
+    if (settingsOpen) return;
+    if (!s.paired) {
+      $('reconnect').classList.toggle('hidden', !s.keyRejected);
+      if (!$('company').value && s.company) $('company').value = s.company;
+      if (view !== 'v-pair') show('v-pair');
+      return;
+    }
+    show('v-main');
+    $('k-company').textContent = s.company || '—';
+    $('k-last').textContent = fmt(s.lastSyncAt);
+    $('k-count').textContent = s.lastSyncCount == null ? '—' : String(s.lastSyncCount);
+    $('sync').disabled = s.syncing; $('sync').textContent = s.syncing ? 'Syncing…' : 'Sync now';
+    $('sync-err').classList.toggle('hidden', !s.lastSyncError); $('sync-err').textContent = s.lastSyncError || '';
+    $('host').value = s.tallyHost; $('port').value = s.tallyPort; $('interval').value = s.intervalMinutes;
+  }
+  function refresh() { api('GET', '/api/state').then(apply).catch(function (e) { if (e.message === 'locked') show('v-locked'); }); }
+  $('connect').onclick = function () {
+    var b = this; b.disabled = true; b.textContent = 'Connecting…'; $('pair-err').classList.add('hidden');
+    api('POST', '/api/pair', { code: $('code').value, company: $('company').value }).then(function (r) {
+      b.disabled = false; b.textContent = 'Connect';
+      if (!r.ok) { $('pair-err').textContent = r.error; $('pair-err').classList.remove('hidden'); } else { $('code').value = ''; refresh(); }
+    }).catch(function () { b.disabled = false; b.textContent = 'Connect'; });
+  };
+  $('sync').onclick = function () { api('POST', '/api/sync').then(apply); };
+  $('show-settings').onclick = function () { settingsOpen = true; show('v-settings'); };
+  $('back').onclick = function () { settingsOpen = false; refresh(); };
+  $('save').onclick = function () { api('POST', '/api/settings', { tallyHost: $('host').value, tallyPort: $('port').value, intervalMinutes: $('interval').value }).then(function (s) { settingsOpen = false; apply(s); }); };
+  $('test').onclick = function () { api('POST', '/api/test').then(refresh); };
+  if (!token) show('v-locked'); else { refresh(); setInterval(refresh, 3000); }
+})();
+</script>
+</body>
+</html>
