@@ -27,5 +27,19 @@ if (picked) {
   }
 } else {
   process.env.MARGYN_CODE_VERSION = builtinVersion;
-  require('./main.js');
+  try {
+    require('./main.js');
+  } catch (e) {
+    // The built-in code itself won't load: almost always an antivirus removed one of our files.
+    // Say so in plain words instead of Electron's "JavaScript error in main process" box.
+    const { app, dialog } = require('electron');
+    const show = () => {
+      dialog.showErrorBox('Margyn Tally Agent',
+        'Margyn Tally Agent could not start because one of its files is missing or blocked.\n\n' +
+        'This is usually the antivirus (for example Quick Heal). Open your antivirus, restore Margyn Tally Agent ' +
+        'from its quarantine and allow it, then run the Margyn setup file again.\n\n(' + String(e && e.message || e).slice(0, 160) + ')');
+      app.exit(1);
+    };
+    if (app.isReady()) show(); else app.whenReady().then(show);
+  }
 }
