@@ -16,6 +16,13 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-12-21-tally-agent-0210', date:'21 Dec 2026', title:'Tally setup that finishes in one go',
+    items:[
+      { t:'The Tally agent stays open while you pair', what:'The Margyn Tally Agent window now stays on screen, with a taskbar button, until it is connected, so you can switch to Margyn or WhatsApp to get your code without it disappearing. Setup also closes any old copy that got stuck, instead of saying it cannot be closed.',
+        how:'Open <b>Connections → Tally</b>, click <b>Download</b>, run the file, then type your pairing code and your company name exactly as Tally shows it.' }
+    ]
+  },
+  {
     id:'2026-12-07-claude-from-settings', date:'7 Dec 2026', title:'Connect Margyn to Claude from Settings',
     items:[
       { t:'Margyn in Claude, one click away', what:'Settings now has a Use Margyn in Claude section with the address to paste into Claude and a link to see or remove your Claude connections. Changes made through Claude show as “in Claude” in the audit trail, and Claude can now change your WhatsApp updates and remember your preferences too.',
