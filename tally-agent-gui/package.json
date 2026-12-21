@@ -1,14 +1,15 @@
 {
   "name": "margyn-tally-agent-gui",
-  "version": "0.2.6",
+  "version": "0.2.10",
   "private": true,
   "description": "Syncs your TallyPrime data into Margyn.",
   "author": "Margyn Labs <hello@margynlabs.com>",
   "homepage": "https://www.margynlabs.com",
-  "main": "main.js",
+  "main": "boot.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "store": "electron-builder --win dir --x64 --publish never -c.directories.output=dist-store && node store/pack-msix.js"
   },
   "devDependencies": {
     "electron": "^31.0.0",
@@ -21,11 +22,25 @@
       "output": "dist"
     },
     "files": [
+      "boot.js",
+      "code-updates.js",
       "main.js",
       "preload.js",
       "agent-lib.js",
       "renderer/**",
-      "assets/**"
+      "assets/**",
+      {
+        "from": "../tally-agent",
+        "to": "tally-agent",
+        "filter": [
+          "agent.js",
+          "tallyClient.js",
+          "voucherSync.js",
+          "cloud.js",
+          "config.js",
+          "package.json"
+        ]
+      }
     ],
     "extraResources": [
       {
@@ -57,16 +72,34 @@
       "perMachine": false,
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "Margyn-Tally-Agent-Setup-${version}.${ext}"
+      "artifactName": "Margyn-Tally-Agent-Setup-${version}.${ext}",
+      "include": "build/installer.nsh"
     },
     "publish": [
       {
         "provider": "generic",
         "url": "https://pub-432244bb0d9047989ffc94163a2fea75.r2.dev/tally-agent/"
       }
-    ]
+    ],
+    "appx": {
+      "identityName": "PLACEHOLDER.MargynTallyAgent",
+      "publisher": "CN=00000000-0000-0000-0000-000000000000",
+      "publisherDisplayName": "PLACEHOLDER",
+      "displayName": "Margyn Tally Agent",
+      "applicationId": "MargynTallyAgent",
+      "backgroundColor": "transparent",
+      "languages": [
+        "en-US"
+      ],
+      "addAutoLaunchExtension": false,
+      "customExtensionsPath": "store/extensions.xml",
+      "artifactName": "Margyn-Tally-Agent-${version}-store.${ext}"
+    }
   },
   "dependencies": {
     "electron-updater": "^6.8.9"
+  },
+  "margyn": {
+    "storeCodeUpdates": false
   }
 }

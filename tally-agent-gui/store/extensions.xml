@@ -1,0 +1,3 @@
+        <desktop:Extension Category="windows.startupTask" Executable="app\Margyn Tally Agent.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="MargynTallyAgentStartup" Enabled="true" DisplayName="Margyn Tally Agent" />
+        </desktop:Extension>

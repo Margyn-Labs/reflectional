@@ -370,9 +370,25 @@ async function runFullSync(cfg, { dryRun = false } = {}) {
     health.tally = { product: cfg.tallyProduct || null, version: cfg.tallyVersion || null };
     health.request_guard = { proven: (config.load().syncState || {}).provenRequests || [], blocked: (config.load().syncState || {}).blockedRequests || [] };
 
+    // Tally answered but has no company open: still starting, or stuck on its License screen after
+    // a restart (Varad's laptop, 11 Dec 2026: 0 ledgers read, then Tally showed c0000005). Read
+    // nothing and ask nothing more of Tally until a company is open; the next sync tries again.
+    if (Array.isArray(resolved.open) && resolved.open.length === 0) {
+      const e = new Error('Tally is open but no company is loaded yet (it may still be starting, or showing its License screen). Nothing was read; the agent tries again at the next sync.');
+      e.code = 'no_company';
+      throw e;
+    }
+
     // Ledgers — hard fail: if this breaks, Tally/pairing/network is down, not a request shape.
     results.ledgers = await runLedgerSync(cfg, { dryRun, company });
     health.ledgers = { received: results.ledgers.received != null ? results.ledgers.received : results.ledgers.rows };
+    if (!health.ledgers.received) {
+      // A loaded company always has ledgers (Cash, Profit & Loss at least). None means Tally isn't
+      // ready; vouchers and bills would only add load on a Tally in a bad state.
+      const e = new Error('Tally returned no ledgers (no company ready yet), so vouchers and bills were not read. The agent tries again at the next sync.');
+      e.code = 'no_ledgers';
+      throw e;
+    }
 
     try {
       const v = await voucherSync.syncVouchers(cfg, { company, fact: resolved.fact, dryRun, log });

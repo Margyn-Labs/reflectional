@@ -1,14 +1,18 @@
 {
   "name": "margyn-tally-agent",
-  "version": "0.2.6",
+  "version": "0.2.10",
   "private": true,
-  "description": "Local desktop agent — syncs TallyPrime (HTTP/XML server, port 9000) into Margyn's cloud. PROTOTYPE.",
-  "bin": { "margyn-tally-agent": "agent.js" },
+  "description": "Local desktop agent \u2014 syncs TallyPrime (HTTP/XML server, port 9000) into Margyn's cloud. PROTOTYPE.",
+  "bin": {
+    "margyn-tally-agent": "agent.js"
+  },
   "scripts": {
     "pair": "node agent.js pair",
     "sync": "node agent.js sync",
     "run": "node agent.js run"
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {}
 }
