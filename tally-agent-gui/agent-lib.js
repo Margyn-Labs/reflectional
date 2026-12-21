@@ -21,6 +21,11 @@ const path = require('path');
 const fs = require('fs');
 
 function resolveTallyAgentDir() {
+  // Code updates (code-updates.js) carry their own engine inside the .asar, next to main.js.
+  const bundled = path.join(__dirname, 'tally-agent');
+  if (fs.existsSync(path.join(bundled, 'agent.js'))) {
+    return bundled;
+  }
   const devPath = path.join(__dirname, '..', 'tally-agent');
   if (fs.existsSync(path.join(devPath, 'agent.js'))) {
     return devPath;
