@@ -21,7 +21,10 @@ const env = (user) => Object.assign({}, process.env, { USERNAME: user, USERDOMAI
 const sh = (c, a, e) => spawnSync(c, a, { env: e || process.env, encoding: 'utf8' });
 const stop = () => { sh('taskkill', ['/F', '/T', '/IM', 'Margyn Tally Agent.exe']); };
 const root = () => { const p = path.join(process.env.LOCALAPPDATA, 'Programs'); const d = fs.readdirSync(p).find((x) => fs.existsSync(path.join(p, x, 'Margyn Tally Agent.exe'))); return path.join(p, d); };
-async function install(exe) { stop(); const r = sh(exe, ['/S']); await wait(3000); stop(); await wait(1500); const v = JSON.parse(fs.readFileSync(path.join(root(), 'resources', 'tally-agent', 'package.json'))).version; console.log(`installed ${path.basename(exe)} exit ${r.status} -> agent ${v}`); return v; }
+const version = () => { try { return JSON.parse(fs.readFileSync(path.join(root(), 'resources', 'tally-agent', 'package.json'))).version; } catch (e) { return null; } };
+async function install(exe) { stop(); const before = version(), r = sh(exe, ['/S']); // the installer can return before it has finished copying
+  for (let i = 0; i < 90 && (!version() || version() === before); i++) await wait(1000);
+  await wait(4000); stop(); await wait(1500); const v = version(); console.log(`installed ${path.basename(exe)} exit ${r.status} -> agent ${v}`); return v; }
 // Pair with the installed agent's own code (what its Pair button runs). Async, so the fake Margyn in this process can answer.
 const pair = (user) => new Promise((done) => {
   const p = spawn(process.execPath, ['-e', `const a=require(process.argv[1]+'/agent.js'),c=require(process.argv[1]+'/config.js');a.performPair({code:'ABCD2345',company:'Margyn Labs',cfg:c.load(),onLog(){}}).then(()=>console.log('RESULT paired; key readable: '+(c.load().installKey||'NO')),e=>console.log('RESULT pairing error: '+e.message.slice(0,90)))`, path.join(root(), 'resources', 'tally-agent')], { env: env(user) });
