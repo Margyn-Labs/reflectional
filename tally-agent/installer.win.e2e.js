@@ -30,7 +30,7 @@ async function run(user, secs) { calls = []; const p = spawn(path.join(root(), '
 const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok) bad++; };
 (async () => {
   await new Promise((r) => cloud.listen(8099, '127.0.0.1', r));
-  const tally = spawn(process.execPath, [path.join(__dirname, 'mock-tally.js')], { stdio: 'ignore' }); await wait(1500);
+  const tally = spawn(process.execPath, [path.join(__dirname, 'mock-tally.js')], { stdio: 'ignore', env: Object.assign({}, process.env, { MOCK_BOOK: 'demo' }) }); await wait(1500);
   const reset = () => { if (fs.existsSync(CFG)) { sh('icacls', [CFG, '/reset']); fs.unlinkSync(CFG); } };
   console.log(`PC name ${PC}, real user ${REAL}`);
   console.log('\n1. Control: 0.2.4, user name differs from PC name'); check((await install(oldExe)) === '0.2.4', 'old installer is 0.2.4');
