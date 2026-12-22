@@ -109,6 +109,7 @@ async function mgoConnected(){
     // The first read brought customers' numbers in with the contacts: the questions see them.
     try { if(typeof mgReloadParties === 'function') await mgReloadParties(); } catch(e){}
     const ok = await mgoFirstRead();
+    if(ok && currentProfile && currentProfile.whatsapp_phone && typeof mgSayHello === 'function') mgSayHello();
     if(ok) mgoAskNext();
   } finally { mgoBusy = false; }
 }

@@ -32,7 +32,7 @@
  *              checked before it goes live. A preview never counts as sent
  *              to the owner, so switching to On later still sends it.
  *      on      sent to the account's own WhatsApp number (profiles.whatsapp_phone,
- *              only with whatsapp_opt_in).
+ *              the owner's own yes to updates).
  *  - HOW: WhatsApp lets a business send free text only within 24 hours of
  *    the person's last message. Inside that window it's a normal message;
  *    outside it, an approved template carries it: WHATSAPP_TEMPLATE_ALERT_V2
@@ -505,7 +505,9 @@ async function watchAccountInner(userId, opts) {
     } catch (e) { console.error('[watch] member updates', String(e.message || e).slice(0, 160)); }
   } else if (msg.send && mode !== 'off') {
     const preview = mode === 'preview';
-    const to = preview ? process.env.MARGYN_WATCH_PREVIEW_PHONE : (profile.whatsapp_opt_in !== false ? profile.whatsapp_phone : null);
+    // Mode 'on' is the owner's own yes (it starts off, and "stop" turns it off). profiles.whatsapp_opt_in belongs to the
+    // old Bells and starts false: read here, "Send it to me" said Done and nothing ever arrived (22 Dec 2026).
+    const to = preview ? process.env.MARGYN_WATCH_PREVIEW_PHONE : profile.whatsapp_phone;
     if (!to) {
       result.not_sent = preview ? 'MARGYN_WATCH_PREVIEW_PHONE is not set in Vercel' : 'no WhatsApp number on the account (Settings > Profile)';
     } else {
@@ -648,6 +650,7 @@ async function runWatchAll(slot, opts) {
   // its update, or 10:30 repeats 02:30's figures. Started for every such account at once, before the loop: waiting
   // in turn, a Tally account ahead in the list used the budget waiting out its sync and the refresh never ran
   // (3 pm, 31 Oct 2026). Never on an account with Tally (its books are already live); the Tally waits are unchanged.
+  const fresh = await newAccounts();
   const refreshing = new Map();
   if (!o.noRefresh) {
     const deadline = started + Math.max(5000, Math.min(25000, budgetMs - 20000));
@@ -662,6 +665,14 @@ async function runWatchAll(slot, opts) {
       // Say so in the account's update log, or a skipped update looks like one that never ran.
       await logRun(u, slot, { outcome: 'skipped', reason: 'Ran out of time this run; the next update carries on.' }).catch(() => {});
       results.push({ user: u, skipped: 'out of time this run' }); continue;
+    }
+    // A new owner Margyn has never messaged gets their first message; this run's update would only repeat it.
+    if (fresh.has(u)) {
+      const h = await helloOwner(u);
+      if (h.sent) {
+        await logRun(u, slot, { outcome: 'sent', mode: 'on', via: h.via, to: 'owner', points: 0, message_id: h.message_id }).catch(() => {});
+        results.push({ user: u, hello: true, sent: true, via: h.via }); continue;
+      }
     }
     // A sync in progress may hold one account a little; never past this run's budget.
     try { results.push(await watchAccount(u, { slot, waitMs: Math.max(0, budgetMs - (Date.now() - started) - 20000) })); }
@@ -871,10 +882,12 @@ async function setMemberUpdates(stakeholderId, on) {
  * "Good morning" only fits at 7:30 am, and the scheduled-update promises (evening check-in, STOP ALERTS) are the
  * owner's, not theirs. Pure.
  */
-function welcomeText(text, { firstName, company, role }) {
+function welcomeText(text, { firstName, company, role, owner }) {
   const co = shortCompany(company);
   const poss = /s$/i.test(co) ? co + "'" : co + "'s";
-  const intro = `Hi ${firstName || 'there'}, I'm Margyn. You've been added to ${co} on Margyn${role ? ' as ' + role : ''}, so you can ask me about its books here any time, by text or voice note. Here's where it stands.`;
+  const intro = owner
+    ? `Hi ${firstName || 'there'}, I'm Margyn. I've read ${poss} books, so you can ask me about them here any time, by text or voice note. Here's where it stands.`
+    : `Hi ${firstName || 'there'}, I'm Margyn. You've been added to ${co} on Margyn${role ? ' as ' + role : ''}, so you can ask me about its books here any time, by text or voice note. Here's where it stands.`;
   return String(text || '')
     .replace(/^Good (morning|afternoon|evening)[^.]*\.\s*/, intro + '\n\n')
     .replace(/^(Hi [^\n]*?Here's where it stands\.\n\n)Your /, `$1${poss} `)
@@ -890,7 +903,7 @@ function welcomeParams(text, { firstName, company, role, now }) {
   return [one(firstName || 'there', 30), one(shortCompany(company), 60), one(role || 'a team member', 30), one(balances, 300)];
 }
 
-async function welcomeMember(userId, { to, firstName, role, now } = {}) {
+async function welcomeMember(userId, { to, firstName, role, now, owner } = {}) {
   if (!digits(to)) return { sent: false, reason: 'no number' };
   try {
     const guard = require('./sendGuard');
@@ -900,14 +913,15 @@ async function welcomeMember(userId, { to, firstName, role, now } = {}) {
       if (!res || res.skipped || !res.text) return { sent: false, reason: res && res.skipped ? 'no books yet' : 'nothing to send' };
       const raw = res.text;
       const business = res.account_name || res.company;   // the name they see in the app's business switcher
-      const text = welcomeText(raw, { firstName, company: business, role });
+      const text = welcomeText(raw, { firstName, company: business, role, owner })
+        + (owner ? '\n\nWant a short update like this every morning? Just say "send me morning updates".' : '');
       let sent = null, via = null;
       if (await sessionOpen(to, now)) {
         sent = await bsp.sendText({ to, text });
         if (sent && sent.ok) via = 'session';
       }
       // A proper hello once its template is approved; until then the numbers template, which already works.
-      if (!via && process.env.WHATSAPP_TEMPLATE_WELCOME) {
+      if (!via && !owner && process.env.WHATSAPP_TEMPLATE_WELCOME) {   // its words are for someone added to a team
         sent = await bsp.sendTemplate({ to, templateId: process.env.WHATSAPP_TEMPLATE_WELCOME, params: welcomeParams(raw, { firstName, company: business, role, now }) });
         if (sent && sent.ok) via = 'template';
       }
@@ -918,11 +932,11 @@ async function welcomeMember(userId, { to, firstName, role, now } = {}) {
       if (sent && sent.blocked) return { sent: false, reason: 'sends are off for this account' };
       if (!via) return { sent: false, reason: process.env.WHATSAPP_TEMPLATE_UPDATE ? 'WhatsApp did not take it' : 'no update template set' };
       if (via === 'template') await savePending(to, userId, text);
-      await deliveries.record({ messageId: sent.messageId, userId, kind: 'welcome', to, sentTo: 'member', keys: [] });
+      await deliveries.record({ messageId: sent.messageId, userId, kind: 'welcome', to, sentTo: owner ? 'owner' : 'member', keys: [] });
       // In this number's thread, so a reply has the context.
       await insertRows('whatsapp_conversations', [{ profile_id: userId, role: 'assistant', content: text, tool_calls: null, wa_message_id: sent.messageId || null, from_phone: digits(to) }])
         .catch(() => insertRows('whatsapp_conversations', [{ profile_id: userId, role: 'assistant', content: text }]).catch(() => {}));
-      return { sent: true, via };
+      return { sent: true, via, message_id: sent.messageId || null };
     });
   } catch (e) {
     console.error('[watch] welcome failed', String(e.message || e).slice(0, 160));
@@ -930,4 +944,43 @@ async function welcomeMember(userId, { to, firstName, role, now } = {}) {
   }
 }
 
-module.exports = { peekPending, draftMemberNote, sendMemberNote, memberNoteText, checkNoteParams, memberUpdateText, sendToMembers, setMemberUpdates, welcomeMember, welcomeText, welcomeParams, firstNameOf, refreshBooks, runs, logRun, headlineParams, updateParams, watchAccount, runWatchAll, setMode, mute, signals, choose, compose, templateParams, teaserParams, takePending, modeOf, isDeadline, MODES, COOLDOWN_DAYS };
+/**
+ * The first message to a new account's owner (22 Dec 2026): until now only invited team members got one, and an
+ * owner heard nothing until they switched the updates on. Goes once their number and their books are both in.
+ * Once per number, ever: a number Margyn has already messaged or heard from (on any account) never gets it, and if
+ * that can't be checked nothing goes. Never throws: { sent, via?, reason? }.
+ */
+async function helloOwner(userId, { now } = {}) {
+  try {
+    const p = (await selectRows('profiles', `select=whatsapp_phone,preferences&id=eq.${userId}&limit=1`))[0];
+    const to = digits(p && p.whatsapp_phone);
+    if (!to) return { sent: false, reason: 'no number' };
+    const [before, talked] = await Promise.all([
+      selectRows('wa_deliveries', `select=message_id&to_phone=eq.${to}&limit=1`),
+      selectRows('whatsapp_conversations', `select=role&from_phone=eq.${to}&limit=1`)
+    ]);
+    if (before.length || talked.length) return { sent: false, reason: 'already in touch' };
+    if (!(await settled(userId, 0, now))) return { sent: false, reason: 'still reading the books' };
+    const prim = (await selectRows('business_stakeholders', `select=name&business_id=eq.${userId}&is_primary=eq.true&limit=1`).catch(() => []))[0];
+    const named = prim && prim.name && prim.name !== 'Owner' ? String(prim.name).trim().split(/\s+/)[0] : null;
+    // Saving the number and a scheduled run can land together: only one of them sends.
+    if (!(await require('./cronOnce').claim('owner-hello-' + userId))) return { sent: false, reason: 'already being sent' };
+    return await welcomeMember(userId, { to, firstName: named || firstNameOf(p), now, owner: true });
+  } catch (e) {
+    console.error('[watch] owner hello failed', String(e.message || e).slice(0, 160));
+    return { sent: false, reason: 'could not check' };
+  }
+}
+/** Accounts whose books were connected in the last week: the only ones a scheduled run may say hello to. */
+const HELLO_DAYS = 7;
+async function newAccounts(now) {
+  const since = (now ? +new Date(now) : Date.now()) - HELLO_DAYS * DAY;
+  const lists = await Promise.all([
+    selectRows('tally_installs', 'select=user_id,created_at&status=eq.active&limit=500').catch(() => []),
+    selectRows('zoho_organizations', 'select=user_id,created_at&status=eq.active&limit=500').catch(() => []),
+    selectRows('connector_credentials', 'select=user_id,created_at&connector_type=eq.odoo&disconnected_at=is.null&limit=500').catch(() => [])
+  ]);
+  return new Set([].concat(...lists).filter((r) => r.user_id && r.created_at && Date.parse(r.created_at) >= since).map((r) => r.user_id));
+}
+
+module.exports = { helloOwner, newAccounts, peekPending, draftMemberNote, sendMemberNote, memberNoteText, checkNoteParams, memberUpdateText, sendToMembers, setMemberUpdates, welcomeMember, welcomeText, welcomeParams, firstNameOf, refreshBooks, runs, logRun, headlineParams, updateParams, watchAccount, runWatchAll, setMode, mute, signals, choose, compose, templateParams, teaserParams, takePending, modeOf, isDeadline, MODES, COOLDOWN_DAYS };

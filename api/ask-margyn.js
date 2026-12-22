@@ -535,6 +535,8 @@ async function handleWatch(req, res, user) {
     if (user.member && !(user.member.permissions || []).includes('edit')) { res.status(403).json({ error: 'Only the account owner can change Margyn\'s WhatsApp updates.' }); return; }
     const b = req.body || {};
     if (b.op === 'mode') { res.status(200).json({ mode: await watchPkg.setMode(user.id, String(b.mode || '')) }); return; }
+    // The owner's number was just saved, or their books just came in: Margyn messages them first (once, ever).
+    if (b.op === 'hello') { res.status(200).json(user.member ? { sent: false, reason: 'owner only' } : await watchPkg.helloOwner(user.id)); return; }
     if (b.op === 'schedule') {
       const input = {};
       for (const k of ['morning', 'midday', 'evening']) if (typeof b[k] === 'boolean') input[k] = b[k];

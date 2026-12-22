@@ -97,10 +97,12 @@ async function loadPeople(){
 async function savePrimaryPerson(name, digits){
   if(!currentUser) return;
   if(!agentStakeholders.length) await loadPeople();
+  let numberIsNew = false;
   if(currentProfile && currentProfile.whatsapp_phone !== digits){
     const { error: pErr } = await sbClient.from('profiles').update({ whatsapp_phone: digits }).eq('id', currentUser.id);
     if(pErr) throw pErr;
     currentProfile.whatsapp_phone = digits;
+    numberIsNew = true;
   }
   const prim = agentStakeholders.find(p => p.is_primary);
   // Someone already on the list with this number becomes the primary row
@@ -120,6 +122,15 @@ async function savePrimaryPerson(name, digits){
     agentStakeholders.push(data);
   }
   renderPeopleMounts();
+  if(numberIsNew) mgSayHello();
+}
+/* Margyn messages a new owner first (api/_lib/margynWatch.js helloOwner): once ever, and only when their books
+   are in. Runs behind whatever the person is doing; if it can't go yet, a later scheduled run sends it. */
+function mgSayHello(){
+  if(typeof mgHubWatchPost !== 'function') return;
+  mgHubWatchPost({ op:'hello' }).then(r => {
+    if(r && r.sent) toast('Margyn has messaged you on WhatsApp', { sub:'Reply there any time to ask about your books.' });
+  }).catch(() => {});
 }
 
 /* Chip row. `perms` = current access; `lockCore` greys out ask/act/forward
