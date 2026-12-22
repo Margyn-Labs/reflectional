@@ -21,3 +21,5 @@ jobs:
       - run: |
           curl.exe -sSfL -o old.exe https://pub-432244bb0d9047989ffc94163a2fea75.r2.dev/tally-agent/Margyn-Tally-Agent-Setup.exe
           ./tally-agent/run-as-standard-user.ps1 -Old old.exe -New (Get-ChildItem tally-agent-gui/dist/*Setup-*.exe | Select-Object -First 1).FullName
+      - uses: actions/upload-artifact@v4
+        with: { name: installer, path: 'tally-agent-gui/dist/*Setup-*.exe', retention-days: 7 }

@@ -67,5 +67,14 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   launch(); check(await until(() => version() === nv, 150), `after the next normal start it updates itself to ${nv}`);
   await wait(8000); await new Promise((r) => front.listen(9000, '127.0.0.1', r)); calls = [];
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv), 150), 'then Tally is opened and the books arrive, nobody touched the agent');
+  console.log('\n7. 0.2.4 locked out of its key file (EPERM), new version on the feed, agent simply left running'); stop();
+  fs.rmSync(root(), { recursive: true, force: true }); await install(oldExe); fs.writeFileSync(yml.replace(/^.*resources/, path.join(root(), 'resources')), fs.readFileSync(path.join(root(), 'resources', 'app-update.yml'), 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));
+  reset(); const first = await pair(REAL); sh('icacls', [CFG, '/inheritance:r', '/grant:r', '*S-1-5-18:F']); // file lets in only Windows itself
+  const second = await pair(REAL); check(/EPERM/.test(second), 'pairing on 0.2.4 shows the EPERM error');
+  calls = []; launch(); await wait(30000); check(calls.length === 0, '0.2.4 is silent');
+  check(await until(() => version() === nv, 150), `it updates itself to ${nv} while running, no restart`);
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0), 90), 'the new version repairs the file and sends the books, nobody touched anything');
+  console.log('  key used: ' + [...new Set(calls.map((c) => c.key))].join(', ') + '; ' + first); stop();
+  sh('icacls', [CFG, '/inheritance:r', '/grant:r', '*S-1-5-18:F']); check(/key readable: key/.test(await pair(REAL)), 'pairing on the new version works even when locked out');
   tally.kill(); stop(); console.log(bad ? `\n${bad} FAILED` : '\nALL PASSED'); process.exit(bad ? 1 : 0);
 })();
