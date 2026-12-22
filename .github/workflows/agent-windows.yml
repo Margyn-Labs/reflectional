@@ -16,4 +16,5 @@ jobs:
         with: { node-version: 22 }
       - run: |
           curl.exe -sSfL -o old.exe https://pub-432244bb0d9047989ffc94163a2fea75.r2.dev/tally-agent/Margyn-Tally-Agent-Setup.exe
+          Set-Content tally-agent/sha.txt $env:GITHUB_SHA
           ./tally-agent/run-as-standard-user.ps1 -Old old.exe -New old.exe -Part ${{ matrix.part }}

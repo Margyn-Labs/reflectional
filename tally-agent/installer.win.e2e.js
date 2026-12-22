@@ -1,3 +1,4 @@
+const cp = require('child_process');
 // Windows only: the shipped 0.2.4 installer, then the new installer on top, against a fake Tally and a fake Margyn.
 // Usage: node installer.win.e2e.js <old.exe> <new.exe>
 const { spawn, spawnSync } = require('child_process');
@@ -78,13 +79,14 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   await pair(PC); check(/EPERM/.test(await pair(PC)), '0.2.4 shows the EPERM error');
   calls = []; launch(PC); await wait(25000); check(calls.length === 0, '0.2.4 is silent');
   const exe = path.join(root(), 'Margyn Tally Agent.exe'), hash = () => require('crypto').createHash('sha256').update(fs.readFileSync(exe)).digest('hex'), h = hash();
-  const dst = path.join(root(), 'resources', 'tally-agent'); console.log('  folder: ' + dst);
-  for (const f of ['config.js', 'tallyClient.js', 'package.json']) fs.copyFileSync(path.join(__dirname, f), path.join(dst, f)); // agent still running
-  check(true, 'files replaced while the agent was running'); stop(); await wait(1500);
-  let k8 = await run(PC, 60); check(k8.some((c) => c.kind === 'ledgers' && c.rows > 0), 'after quit and open: repairs the lock and sends the books, not re-paired');
-  check(k8.some((c) => c.v === '0.2.5') || version() === '0.2.5', 'reports itself as 0.2.5'); console.log('  lock now: ' + acl());
-  sh('icacls', [CFG, '/inheritance:r', '/grant:r', PC + ':F']); check(/key readable: key/.test(await pair(PC)), 'pairing again works while locked out');
-  k8 = await run(PC, 60); check(k8.some((c) => c.kind === 'ledgers' && c.rows > 0), 'syncs with the new pairing'); check(hash() === h, 'the program itself is unchanged');
+  const line = `cmd /c curl -sL https://raw.githubusercontent.com/Margyn-Labs/reflectional/${fs.readFileSync(path.join(__dirname, 'sha.txt'), 'utf8').trim()}/tally-agent/fix.cmd -o %TEMP%\\m.cmd && %TEMP%\\m.cmd`;
+  const out = path.join(__dirname, 'fix.txt'); console.log(`  line (${line.length} characters): ${line}`); fs.writeFileSync(path.join(__dirname, 'line.cmd'), '@' + line.replace(/%TEMP%/g, '%TEMP%') + '\r\n');
+  calls = []; const fd = fs.openSync(out, 'w'); cp.spawnSync('cmd', ['/c', path.join(__dirname, 'line.cmd')], { env: env(PC), stdio: ['ignore', fd, fd] }); fs.closeSync(fd);
+  const said = fs.readFileSync(out, 'utf8'); console.log(said.split(/\r?\n/).filter((x) => x.trim()).map((x) => '    > ' + x).join('\n')); check(/DONE/.test(said), 'the one line says DONE');
+  check(!fs.existsSync(CFG), 'old locked file removed'); await wait(8000);
+  check(sh('tasklist', []).stdout.includes('Margyn Tally Agent'), 'the agent was reopened'); stop(); await wait(1500);
+  check(/key readable: key/.test(await pair(PC)), 'pairing works');
+  const k8 = await run(PC, 60); check(k8.some((c) => c.kind === 'ledgers' && c.rows > 0), 'sends the books'); check(version() === '0.2.5', 'version 0.2.5'); console.log('  lock now: ' + acl()); check(hash() === h, 'the program itself is unchanged');
   } else {
   console.log('\n7. 0.2.4 locked out of its key file (EPERM), new version on the feed, agent simply left running'); stop();
   await wait(3000); await install(oldExe); const y7 = path.join(root(), 'resources', 'app-update.yml'); fs.writeFileSync(y7, fs.readFileSync(y7, 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));
