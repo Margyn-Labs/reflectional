@@ -18,6 +18,6 @@ New-Item -ItemType Directory `$env:APPDATA, "`$env:LOCALAPPDATA\Programs" -Force
 "@ | Set-Content "$dir\run.ps1"
 $cred = New-Object pscredential("$env:COMPUTERNAME\plainuser", $pw)
 $p = Start-Process cmd.exe -Credential $cred -LoadUserProfile -WorkingDirectory $dir -PassThru -ArgumentList "/c powershell -NoProfile -ExecutionPolicy Bypass -File $dir\run.ps1 > $dir\out.txt 2>&1"
-$p | Wait-Process -Timeout 420 -ErrorAction SilentlyContinue
+$p | Wait-Process -Timeout 780 -ErrorAction SilentlyContinue
 Get-Content "$dir\out.txt"
 if (-not (Select-String -Path "$dir\out.txt" -Pattern '^EXIT 0' -Quiet)) { exit 1 }

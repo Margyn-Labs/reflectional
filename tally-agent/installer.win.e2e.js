@@ -48,5 +48,24 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   let k = await run(REAL, 60); check(k.some((c) => c.a === 'health' && c.err), 'Margyn hears that the sync failed, and why');
   console.log('\n4. Tally behaves again, nothing re-paired'); cut = false;
   k = await run(REAL, 60); check(k.some((c) => c.a === 'ingest' && c.kind === 'ledgers' && c.rows > 0) && k.some((c) => c.a === 'health'), 'books sent with the same key');
+  // --- hands-off routes: nobody touches the agent; the PC is only switched off and on (agent starts at sign-in with --hidden) ---
+  const launch = () => spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--hidden'], { env: env(REAL), stdio: 'ignore' });
+  const until = async (f, secs) => { const e = Date.now() + secs * 1000; while (Date.now() < e) { if (f()) return true; await wait(1000); } return false; };
+  const setCfg = (patch) => { const c = JSON.parse(fs.readFileSync(CFG)); fs.writeFileSync(CFG, JSON.stringify(Object.assign(c, patch))); };
+  console.log('\n5. Back to 0.2.4, stuck, then the PC is switched off and on (no update)'); stop();
+  fs.rmSync(root(), { recursive: true, force: true }); await install(oldExe); reset(); await pair(REAL); cut = true; calls = [];
+  launch(); await wait(20000); check(calls.length === 0, 'stuck and silent'); stop(); await wait(1500); cut = false;
+  k = await run(REAL, 60); check(k.some((c) => c.kind === 'ledgers' && c.rows > 0), 'after the next normal start it sends the books by itself');
+  console.log('\n6. 0.2.4 stuck, new version on the update feed'); const feed = path.join(__dirname, 'feed'); fs.mkdirSync(feed, { recursive: true });
+  fs.copyFileSync(newExe, path.join(feed, 'new.exe')); const buf = fs.readFileSync(newExe), sha = require('crypto').createHash('sha512').update(buf).digest('base64'), nv = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'))).version;
+  fs.writeFileSync(path.join(feed, 'latest.yml'), `version: ${nv}\nfiles:\n  - url: new.exe\n    sha512: ${sha}\n    size: ${buf.length}\npath: new.exe\nsha512: ${sha}\nreleaseDate: '2026-12-22T00:00:00.000Z'\n`);
+  let got = []; http.createServer((q, r) => { const f = path.join(feed, path.basename(new URL(q.url, 'http://x').pathname)); if (!fs.existsSync(f)) { r.statusCode = 404; return r.end(); } got.push(path.basename(f)); r.setHeader('content-length', fs.statSync(f).size); fs.createReadStream(f).pipe(r); }).listen(8098, '127.0.0.1');
+  const yml = path.join(root(), 'resources', 'app-update.yml'); fs.writeFileSync(yml, fs.readFileSync(yml, 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));
+  cut = true; calls = []; launch(); await until(() => got.includes('new.exe'), 100); await wait(25000);
+  console.log(`  downloaded: ${got.includes('new.exe')}, running version still ${version()}`); check(version() === '0.2.4', 'a stuck 0.2.4 does NOT install the update while it is stuck');
+  stop(); await wait(1500); cut = false; front.close(); front.closeAllConnections(); setCfg({ intervalMinutes: 1 }); calls = []; // PC off; on again with Tally not opened yet
+  launch(); check(await until(() => version() === nv, 150), `after the next normal start it updates itself to ${nv}`);
+  await wait(8000); await new Promise((r) => front.listen(9000, '127.0.0.1', r)); calls = [];
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv), 150), 'then Tally is opened and the books arrive, nobody touched the agent');
   tally.kill(); stop(); console.log(bad ? `\n${bad} FAILED` : '\nALL PASSED'); process.exit(bad ? 1 : 0);
 })();
