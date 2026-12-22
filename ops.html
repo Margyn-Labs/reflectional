@@ -183,11 +183,18 @@ function trustCell(id){
   return pct + (m.source_conflict_count ? ' <span class="muted">· ' + m.source_conflict_count + ' conflict' + (m.source_conflict_count === 1 ? '' : 's') + '</span>' : '');
 }
 
+/* No number, or a number Margyn has never written to: the two reasons an owner hears nothing. */
+function waNote(w){
+  if(!w) return '';
+  const t = !w.linked ? 'no number' : !w.messaged ? 'not messaged' : w.last_status === 'failed' ? 'last failed' : '';
+  return t ? '<br><span class="muted">' + t + '</span>' : '';
+}
+
 function renderList(){
   sortRows();
   const rows = partners.map(p => {
     const conns = (p.connectors||[]).map(c =>
-      '<span class="conn' + (c.needs_reauth ? ' reauth' : '') + '">' + c.name + (c.needs_reauth ? ' ⚠' : '') + '</span>'
+      '<span class="conn' + (c.needs_reauth ? ' reauth' : '') + '">' + c.name + (c.agent_version ? ' ' + escapeHtml(c.agent_version) : '') + (c.needs_reauth ? ' ⚠' : '') + '</span>'
     ).join('') || '<span class="muted">none</span>';
     return '<tr data-id="' + p.user_id + '">'
       + '<td><span class="chip ' + p.status + '">' + p.status + '</span></td>'
@@ -195,7 +202,7 @@ function renderList(){
       + '<td class="num">' + ago(p.last_active_at) + '</td>'
       + '<td>' + conns + '</td>'
       + '<td class="num">' + p.recon_open_mismatches + '</td>'
-      + '<td class="num">' + (p.whatsapp_in_7d + p.whatsapp_out_7d) + '</td>'
+      + '<td class="num">' + (p.whatsapp_in_7d + p.whatsapp_out_7d) + waNote(p.whatsapp) + '</td>'
       + '<td class="num">' + trustCell(p.user_id) + '</td>'
       + '<td><span class="chip ' + p.value_pulse + '">' + p.value_pulse + '</span></td>'
       + '<td>' + escapeHtml(p.suggested_next || '') + '</td>'
@@ -280,7 +287,7 @@ function watchLogHtml(){
   const head = '<h2>Margyn’s WhatsApp updates <button data-wday="today" class="' + (watchDay === 'today' ? 'on' : '') + '">Today</button><button data-wday="yesterday" class="' + (watchDay === 'yesterday' ? 'on' : '') + '">Yesterday</button></h2>';
   if(!watchLog) return '';
   if(watchLog.error) return '<div class="wlog">' + head + '<p class="muted">Could not load.</p></div>';
-  const rows = (watchLog.accounts || []).map(a => '<tr><td>' + escapeHtml(a.label) + '</td>' + WSLOTS.map(([k]) => '<td>' + watchCell(a.slots[k]) + '</td>').join('') + '</tr>').join('');
+  const rows = (watchLog.accounts || []).map(a => '<tr><td>' + escapeHtml(a.label) + (a.setup ? '<br><span class="muted" style="font-size:12px">' + escapeHtml(a.setup) + '</span>' : '') + '</td>' + WSLOTS.map(([k]) => '<td>' + watchCell(a.slots[k]) + '</td>').join('') + '</tr>').join('');
   const note = watchLog.delivery_tracking ? 'Hover a status for the reason. Delivered and Read come from WhatsApp itself.'
     : 'WhatsApp delivery reports aren’t being stored yet (run 2026-10-04-whatsapp-delivery.sql), so a sent update shows as Sent, not Delivered or Read.';
   return '<div class="wlog">' + head + '<table><thead><tr><th>Account</th>' + WSLOTS.map(([, l]) => '<th>' + l + '</th>').join('') + '</tr></thead><tbody>'
@@ -304,7 +311,7 @@ async function openDetail(userId){
     '<div class="evrow"><div>' + n + '</div><div class="num">' + u7[n] + ' / 7d</div><div class="num muted">' + u30[n] + ' / 30d</div></div>'
   ).join('');
   const connRows = d.health.connectors.map(c =>
-    '<div class="kv"><div>' + c.name + '</div><div>' + (c.needs_reauth ? '<b style="color:var(--rust)">needs reauth</b> &middot; ' : '')
+    '<div class="kv"><div>' + c.name + (c.agent_version ? ' agent ' + escapeHtml(c.agent_version) : '') + '</div><div>' + (c.needs_reauth ? '<b style="color:var(--rust)">needs reauth</b> &middot; ' : '')
     + 'last sync ' + fmtDate(c.last_success_at) + (c.days_since_last_sync != null ? ' (' + c.days_since_last_sync + 'd)' : '') + '</div></div>'
   ).join('') || '<p class="muted">No connectors.</p>';
   const errRows = (d.health.recent_track_errors||[]).map(e =>
@@ -324,6 +331,9 @@ async function openDetail(userId){
     + '<div class="tabpane" data-p="health">'
       + '<div class="suggest"><b>Suggested next:</b> ' + escapeHtml(s.suggested_next || '') + ' &nbsp; <span class="pill">status ' + (s.status||'?') + '</span><span class="pill">value ' + (s.value_pulse||'?') + '</span></div>'
       + '<h3>Connectors</h3>' + connRows
+      + (d.health.whatsapp ? '<h3>WhatsApp</h3><p>' + (!d.health.whatsapp.linked ? 'No number on the account yet, so Margyn can’t message them.'
+          : !d.health.whatsapp.messaged ? 'Number linked; Margyn hasn’t messaged them yet.'
+          : 'Last message ' + fmtDate(d.health.whatsapp.last_at) + ' (' + escapeHtml(d.health.whatsapp.last_status || 'sent') + ').') + '</p>' : '')
       + '<h3>Days since any sync</h3><p>' + (d.health.days_since_any_sync != null ? d.health.days_since_any_sync + ' days' : '—') + '</p>'
       + '<h3>Recent connector errors</h3>' + errRows
       + '<h3 style="margin-top:20px">Ops note</h3>'

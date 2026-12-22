@@ -78,7 +78,7 @@ const GROUPS = {
   // Things Margyn changes just by being asked (settingsTools.js, 6 Dec 2026).
   settings: {
     q: 'They want to change how Margyn works for them: which updates they get or when, a topic left out of the updates, how Margyn should talk to them from now on (language, tone, what to mention), what Margyn has remembered, or they ask for something Margyn may not be able to do.',
-    tools: ['change_my_updates', 'mute_update_topic', 'remember_this', 'forget_this', 'my_settings', 'cant_do_yet']
+    tools: ['change_my_updates', 'mute_update_topic', 'remember_this', 'forget_this', 'my_settings', 'link_my_whatsapp', 'cant_do_yet']
   }
 };
 const GROUP_IDS = Object.keys(GROUPS);

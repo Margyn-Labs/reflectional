@@ -16,6 +16,13 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-12-22-margyn-says-hello', date:'22 Dec 2026', title:'Margyn messages you first',
+    items:[
+      { t:'Your first WhatsApp comes from Margyn', what:'Once your books are connected and your number is saved, Margyn sends you a first message with where your business stands, so you don’t have to find and save its number.',
+        how:'New to Margyn? Tell it <b>“link my WhatsApp number”</b> in the app and give your number, or add it under <b>Settings → People</b>. If you already get messages from Margyn, nothing changes.' }
+    ]
+  },
+  {
     id:'2026-12-21-tally-agent-0210', date:'21 Dec 2026', title:'Tally setup that finishes in one go',
     items:[
       { t:'The Tally agent stays open while you pair', what:'The Margyn Tally Agent window now stays on screen, with a taskbar button, until it is connected, so you can switch to Margyn or WhatsApp to get your code without it disappearing. Setup also closes any old copy that got stuck, instead of saying it cannot be closed.',

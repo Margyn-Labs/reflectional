@@ -46,6 +46,9 @@ global.fetch = async (url, opts = {}) => {
     if (eq('phone')) rows = rows.filter((r) => r.phone === eq('phone'));
     if (eq('id')) rows = rows.filter((r) => String(r.id) === eq('id'));
     if (eq('business_id')) rows = rows.filter((r) => !r.business_id || r.business_id === eq('business_id'));
+    if (eq('whatsapp_phone')) rows = rows.filter((r) => r.whatsapp_phone === eq('whatsapp_phone'));
+    if (eq('to_phone')) rows = rows.filter((r) => r.to_phone === eq('to_phone'));
+    for (const k of ['id', 'business_id']) { const v = u.searchParams.get(k); if (v && v.startsWith('neq.')) rows = rows.filter((r) => String(r[k]) !== v.slice(4)); }
     if (table === 'whatsapp_conversations') rows = rows.slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
     const off = parseInt(u.searchParams.get('offset') || '0', 10), lim = parseInt(u.searchParams.get('limit') || '1000', 10);
     return ok(rows.slice(off, off + lim));
@@ -357,6 +360,63 @@ const W = require('../margynWatch');
   check('welcome: no template and no open chat = nothing sent, and says why', !w.sent && w.reason === 'no update template set' && sent.length === n1, w);
   w = await W.welcomeMember(U, { to: '' });
   check('welcome: no number, no send', !w.sent);
+
+  console.log('a new owner is messaged first (22 Dec 2026)');
+  {
+    const keep = { prof: DB.profiles, st: DB.business_stakeholders, del: DB.wa_deliveries, conv: DB.whatsapp_conversations, inst: DB.tally_installs, runs: DB.cron_runs };
+    const ago = (n) => new Date(Date.now() - n * 86400000).toISOString();
+    const reset = (prof) => { DB.profiles = [Object.assign({ id: U, preferences: {}, whatsapp_phone: '919811177777', whatsapp_opt_in: false, company_name: 'Acme' }, prof)];
+      DB.business_stakeholders = [{ id: 'o1', business_id: U, name: 'Nina Rao', phone: '919811177777', is_primary: true }];
+      DB.wa_deliveries = []; DB.whatsapp_conversations = []; DB.cron_runs = []; DB.margyn_signals = []; };
+    process.env.WHATSAPP_TEMPLATE_UPDATE = 'tpl-3'; process.env.WHATSAPP_TEMPLATE_WELCOME = 'tpl-w';
+    reset(); n1 = sent.length;
+    let h = await W.helloOwner(U);
+    const ht = JSON.parse((sent[sent.length - 1] || {}).template || '{}');
+    check('hello: goes to the owner by name, on the numbers template, with the default opt-in flag still false', h.sent && sent.length === n1 + 1 && sent[sent.length - 1].destination === '919811177777' && ht.id === 'tpl-3' && ht.params[0] === 'Nina', { h, ht });
+    const full = (DB.watch_pending || []).find((x) => x.phone === '919811177777');
+    check('hello: the full text is an owner\'s, not a team member\'s', full && /^Hi Nina, I'm Margyn\. I've read Acme's books/.test(full.text) && !/You've been added/.test(full.text) && /send me morning updates/.test(full.text), full && full.text.slice(0, 200));
+    check('hello: recorded as sent to the owner', DB.wa_deliveries.some((x) => x.kind === 'welcome' && x.sent_to === 'owner'));
+    n1 = sent.length; h = await W.helloOwner(U);
+    check('hello: once only', !h.sent && h.reason === 'already in touch' && sent.length === n1, h);
+    reset({ whatsapp_phone: null }); h = await W.helloOwner(U);
+    check('hello: no number, no send', !h.sent && h.reason === 'no number' && sent.length === n1, h);
+    reset(); DB.whatsapp_conversations = [{ role: 'user', from_phone: '919811177777', content: 'stop', created_at: ago(40) }]; h = await W.helloOwner(U);
+    check('hello: never to someone who has already written to Margyn', !h.sent && sent.length === n1, h);
+
+    reset(); DB.tally_installs = keep.inst.map((x) => Object.assign({}, x, { created_at: ago(1) })); n1 = sent.length;
+    let run = await W.runWatchAll('late', { noRefresh: true });
+    check('run: a new account gets the hello and nothing else in that run', sent.length === n1 + 1 && run.results[0].hello === true, run);
+    check('run: the hello shows in the update log', DB.margyn_signals.some((x) => /:late$/.test(x.key) && JSON.parse(x.detail).outcome === 'sent'), DB.margyn_signals.map((x) => x.key));
+    reset(); DB.tally_installs = keep.inst.map((x) => Object.assign({}, x, { created_at: ago(60) })); n1 = sent.length;
+    await W.runWatchAll('late', { noRefresh: true });
+    check('run: an account connected long ago is never said hello to', sent.length === n1, sent.slice(n1));
+
+    reset({ preferences: { margyn_watch: { mode: 'on' } } }); DB.tally_installs = keep.inst; n1 = sent.length;
+    await W.watchAccount(U, { slot: 'morning' });
+    check('updates switched on in the app go out though the old opt-in flag is false', sent.length === n1 + 1 && sent[sent.length - 1].destination === '919811177777', sent.slice(n1));
+
+    const S = require('../settingsTools'), who = S.whoFromApp({ id: U });
+    const ask = (phone, w, confirmed) => S.exec('link_my_whatsapp', { phone, confirmed }, w || who, { watch: { helloOwner: async () => ({ sent: true }) } });
+    reset({ whatsapp_phone: null });
+    let r = await ask('98111 77777');
+    check('link by chat: reads the number back before saving', !r.done && /919811177777/.test(r.reply) && !DB.profiles[0].whatsapp_phone, r);
+    r = await ask('98111 77777', null, true);
+    check('link by chat: saved, and messaged', r.done && r.messaged && DB.profiles[0].whatsapp_phone === '919811177777', r);
+    r = await ask('98222 88888', null, true);
+    check('link by chat: never replaces a number that is there', !r.done && DB.profiles[0].whatsapp_phone === '919811177777', r);
+    reset({ whatsapp_phone: null });
+    r = await ask('98111 77777', S.whoFromApp({ id: U, member: { id: 'm1', permissions: ['edit'] } }), true);
+    check('link by chat: a team member cannot set the owner\'s number', !r.done && !DB.profiles[0].whatsapp_phone, r);
+    r = await ask('98111 77777', S.whoFromWhatsApp(U, null), true);
+    check('link by chat: not from WhatsApp', !r.done && !DB.profiles[0].whatsapp_phone, r);
+    DB.profiles.push({ id: 'other-business', whatsapp_phone: '919811177777' });
+    r = await ask('98111 77777', null, true);
+    check('link by chat: a number another business uses is refused', !r.done && /another business/.test(r.reply) && !DB.profiles[0].whatsapp_phone, r);
+    r = await ask('12345', null, true);
+    check('link by chat: a short number is refused', !r.done, r);
+    delete process.env.WHATSAPP_TEMPLATE_UPDATE; delete process.env.WHATSAPP_TEMPLATE_WELCOME;
+    DB.profiles = keep.prof; DB.business_stakeholders = keep.st; DB.wa_deliveries = keep.del; DB.whatsapp_conversations = keep.conv; DB.tally_installs = keep.inst; DB.cron_runs = keep.runs;
+  }
 
   console.log('daily update for team members (23 Nov 2026)');
   const owner = "Good morning Varad. Your Zoho Books as of 23 Nov, 7:00 am.\n\n*Where you stand*\nBank and cash ₹25.6 L.\n\nAsk me anything about your books. I'll check back this evening on what moved. Reply STOP ALERTS to pause these.";

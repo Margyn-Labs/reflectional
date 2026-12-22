@@ -174,7 +174,8 @@ function connectorRows({ credentials, zohoOrgs, shopifyStores, tallyInstalls }, 
       name: 'tally',
       needs_reauth: false,
       last_success_at: r.last_sync_at || r.last_seen_at || null,
-      last_error_at: null
+      last_error_at: null,
+      agent_version: r.agent_version || null
     });
   }
   return out;
@@ -189,6 +190,12 @@ function countEvents(events, userId, name, sinceMs) {
 /* ------------------------------------------------------------------ */
 /* status / value pulse / suggested-next rules (encode exactly)        */
 /* ------------------------------------------------------------------ */
+
+/** Can Margyn reach this owner on WhatsApp, and has it? Yes / no and WhatsApp's own status; never the number. */
+function whatsappState(phoneOnFile, sends) {
+  const last = sends.slice().sort((a, b) => (a.sent_at < b.sent_at ? 1 : -1))[0];
+  return { linked: !!phoneOnFile, messaged: !!last, last_status: last ? last.status || null : null, last_at: last ? last.sent_at : null };
+}
 
 function classify(p) {
   const conns = p.connectors;
@@ -253,6 +260,8 @@ function classify(p) {
   const reauthConn = reauth[0];
   if (reauthConn) {
     suggested_next = `Reauth ${reauthConn.name}`;
+  } else if (syncHealthy && p.whatsapp && !p.whatsapp.linked) {
+    suggested_next = 'Ask them to add their WhatsApp number: Margyn can\'t message them yet';
   } else if (syncHealthy && p.reconcile_runs_7d === 0 && p.reconcile_summary_view_7d === 0) {
     suggested_next = 'Push recon onboarding — sync only so far';
   } else if (p.mismatch_opened_7d >= 3 && p.mismatch_resolved_marked_7d === 0) {
@@ -278,7 +287,7 @@ function classify(p) {
 async function buildPartners() {
   const since30 = Date.now() - 30 * DAY;
   const [
-    events, credentials, zohoOrgs, shopifyStores, tallyInstalls, findings, notes, profiles
+    events, credentials, zohoOrgs, shopifyStores, tallyInstalls, findings, notes, profiles, waSends
   ] = await Promise.all([
     selectRows('product_events', `select=user_id,name,at&at=gte.${iso(since30)}&order=at.desc&limit=20000`).catch(() => []),
     selectRows('connector_credentials', 'select=*&limit=2000').catch(() => []),
@@ -287,7 +296,8 @@ async function buildPartners() {
     selectRows('tally_installs', 'select=*&limit=2000').catch(() => []),
     selectRows('recon_findings', 'select=user_id,status,verified_at,updated_at,first_seen_at&limit=20000').catch(() => []),
     selectRows('ops_partner_notes', 'select=*&limit=2000').catch(() => []),
-    selectRows('profiles', 'select=id,company_name&limit=5000').catch(() => [])
+    selectRows('profiles', 'select=id,company_name,whatsapp_phone&limit=5000').catch(() => []),
+    selectRows('wa_deliveries', `select=user_id,status,sent_at&sent_to=eq.owner&sent_at=gte.${iso(since30)}&order=sent_at.desc&limit=5000`).catch(() => [])
   ]);
 
   const ids = new Set();
@@ -301,6 +311,7 @@ async function buildPartners() {
   const idList = [...ids].filter(Boolean);
   const emails = await loadUserEmails(idList);
   const companyById = Object.fromEntries(profiles.map((p) => [p.id, p.company_name || null]));
+  const phoneById = Object.fromEntries(profiles.map((p) => [p.id, !!p.whatsapp_phone]));   // yes / no only
   const noteById = Object.fromEntries(notes.map((n) => [n.user_id, n]));
 
   const tables = { credentials, zohoOrgs, shopifyStores, tallyInstalls };
@@ -325,6 +336,7 @@ async function buildPartners() {
       email: emails[uid] || null,
       company_name: companyById[uid] || null,
       connectors,
+      whatsapp: whatsappState(phoneById[uid], waSends.filter((w) => w.user_id === uid)),
       last_active_at: lastEventAt,
       recon_open_mismatches,
       recon_verified_7d,
@@ -355,7 +367,8 @@ async function buildPartners() {
       value_pulse: verdict.value_pulse,
       suggested_next: verdict.suggested_next,
       last_active_at: p.last_active_at,
-      connectors: connectors.map((x) => ({ name: x.name, needs_reauth: x.needs_reauth, last_success_at: x.last_success_at })),
+      connectors: connectors.map((x) => ({ name: x.name, needs_reauth: x.needs_reauth, last_success_at: x.last_success_at, agent_version: x.agent_version || null })),
+      whatsapp: p.whatsapp,
       recon_open_mismatches: p.recon_open_mismatches,
       recon_verified_7d: p.recon_verified_7d,
       recon_cleared_7d: p.recon_cleared_7d,
@@ -381,7 +394,7 @@ async function buildPartners() {
 
 async function buildPartnerDetail(userId) {
   const now = Date.now();
-  const [events, credentials, zohoOrgs, shopifyStores, tallyInstalls, findings, notes, profiles, logs] =
+  const [events, credentials, zohoOrgs, shopifyStores, tallyInstalls, findings, notes, profiles, logs, waSends] =
     await Promise.all([
       selectRows('product_events', `select=name,at,props&user_id=eq.${userId}&order=at.desc&limit=2000`).catch(() => []),
       selectRows('connector_credentials', `select=*&user_id=eq.${userId}`).catch(() => []),
@@ -390,9 +403,11 @@ async function buildPartnerDetail(userId) {
       selectRows('tally_installs', `select=*&user_id=eq.${userId}`).catch(() => []),
       selectRows('recon_findings', `select=*&user_id=eq.${userId}&order=first_seen_at.asc&limit=5000`).catch(() => []),
       selectRows('ops_partner_notes', `select=*&user_id=eq.${userId}`).catch(() => []),
-      selectRows('profiles', `select=id,company_name&id=eq.${userId}`).catch(() => []),
-      selectRows('connector_logs', `select=connector_type,operation,status,error_message,created_at&user_id=eq.${userId}&order=created_at.desc&limit=25`).catch(() => [])
+      selectRows('profiles', `select=id,company_name,whatsapp_phone&id=eq.${userId}`).catch(() => []),
+      selectRows('connector_logs', `select=connector_type,operation,status,error_message,created_at&user_id=eq.${userId}&order=created_at.desc&limit=25`).catch(() => []),
+      selectRows('wa_deliveries', `select=status,sent_at&user_id=eq.${userId}&sent_to=eq.owner&order=sent_at.desc&limit=1`).catch(() => [])
     ]);
+  const whatsapp = whatsappState(profiles[0] && profiles[0].whatsapp_phone, waSends);
 
   const emails = await loadUserEmails([userId]);
   const connectors = connectorRows({ credentials, zohoOrgs, shopifyStores, tallyInstalls }, userId);
@@ -437,8 +452,10 @@ async function buildPartnerDetail(userId) {
     email: emails[userId] || null,
     company_name: (profiles[0] && profiles[0].company_name) || null,
     health: {
+      whatsapp,
       connectors: connectors.map((c) => ({
         name: c.name,
+        agent_version: c.agent_version || null,
         needs_reauth: c.needs_reauth,
         last_success_at: c.last_success_at,
         days_since_last_sync: c.last_success_at
@@ -470,7 +487,7 @@ async function buildPartnerDetail(userId) {
       const s7 = now - 7 * DAY, s14 = now - 14 * DAY;
       const c7 = countBy(s7);
       const p = {
-        connectors,
+        connectors, whatsapp,
         last_active_at: events[0] ? events[0].at : null,
         recon_open_mismatches: findings.filter((r) => r.status === 'mismatch').length,
         recon_cleared_7d: findings.filter((r) => r.status === 'verified' && r.verified_at && new Date(r.verified_at).getTime() >= s7).length,
@@ -547,6 +564,14 @@ async function buildUnderstanding() {
   };
 }
 
+/** Why an account with books connected isn't getting Margyn's updates (null = nothing in the way). Pure. */
+function updatesSetup(profile) {
+  if (!profile || !profile.whatsapp_phone) return 'No WhatsApp number on the account yet';
+  const w = (profile.preferences && profile.preferences.margyn_watch) || {};
+  if (w.mode === 'on') return null;
+  return w.mode === 'preview' ? 'Preview only: updates go to the test phone' : w.changed_at ? 'Updates switched off' : 'Number added; updates not switched on yet';
+}
+
 async function buildWatchLog(day) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? day : new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
   const rows = await selectRows('margyn_signals', `select=user_id,detail&kind=eq.watch_run&key=like.${encodeURIComponent('run:' + d + ':*')}&limit=5000`).catch(() => []);
@@ -554,12 +579,20 @@ async function buildWatchLog(day) {
   const ids = [...new Set(runs.map((r) => r.message_id).filter(Boolean))];
   const dl = ids.length ? await selectRows('wa_deliveries', `select=message_id,status,error,delivered_at,read_at&message_id=in.(${ids.map((x) => '"' + String(x).replace(/"/g, '') + '"').join(',')})`).catch(() => null) : [];
   const byMsg = new Map((dl || []).map((x) => [x.message_id, x]));
-  const users = [...new Set(runs.map((r) => r.user_id))];
+  // Every account with books connected, not only those a run has reached: a customer who connected after the last
+  // slot was missing from the table (Hind shoe co, 22 Dec 2026).
+  const books = d === new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10) ? await Promise.all([
+    selectRows('tally_installs', 'select=user_id&status=eq.active&limit=500').catch(() => []),
+    selectRows('zoho_organizations', 'select=user_id&status=eq.active&limit=500').catch(() => []),
+    selectRows('connector_credentials', 'select=user_id&connector_type=eq.odoo&disconnected_at=is.null&limit=500').catch(() => [])
+  ]) : [];
+  const users = [...new Set(runs.concat(...books).map((r) => r.user_id).filter(Boolean))];
   const [profiles, emails] = await Promise.all([
-    users.length ? selectRows('profiles', `select=id,company_name&id=in.(${users.join(',')})`).catch(() => []) : [],
+    users.length ? selectRows('profiles', `select=id,company_name,whatsapp_phone,preferences&id=in.(${users.join(',')})`).catch(() => null) : [],
     loadUserEmails(users)
   ]);
-  const company = Object.fromEntries(profiles.map((p) => [p.id, p.company_name]));
+  const profById = Object.fromEntries((profiles || []).map((p) => [p.id, p]));
+  const company = Object.fromEntries((profiles || []).map((p) => [p.id, p.company_name]));
   const accounts = users.map((u) => {
     const slots = {};
     for (const r of runs.filter((x) => x.user_id === u)) {
@@ -570,7 +603,7 @@ async function buildWatchLog(day) {
         delivery: del ? del.status : (r.message_id ? (dl === null ? 'untracked' : 'waiting') : null), delivery_error: del ? del.error || null : null
       };
     }
-    return { user_id: u, label: company[u] || emails[u] || u, slots };
+    return { user_id: u, label: company[u] || emails[u] || u, slots, setup: profiles ? updatesSetup(profById[u]) : null };
   }).sort((a, b) => String(a.label).localeCompare(String(b.label)));
   return { day: d, delivery_tracking: dl !== null, accounts };
 }

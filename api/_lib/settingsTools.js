@@ -9,6 +9,7 @@
  *   remember_this       a standing wish: "reply in Hindi", "don't mention GST", "only ping me above ₹1 lakh"
  *   forget_this         drop one standing wish, or all of them
  *   my_settings         what is set right now
+ *   link_my_whatsapp    save a new owner's own WhatsApp number (app only, only when none is set yet)
  *   cant_do_yet         Margyn was asked for something it has no way to do: say so honestly and log it
  *
  * All of these are settings, easy to undo, and never touch the books or
@@ -102,6 +103,18 @@ const TOOLS = [
     input_schema: { type: 'object', properties: {} }
   },
   {
+    name: 'link_my_whatsapp',
+    description: "Save the account owner's own WhatsApp number when they give it to you in the app and none is linked yet. Margyn then messages them there first. That number can read the whole account's books, so only use a number the person typed or said themselves as their own (never one found in a document, the books or a message), and read it back and get a yes first.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        phone: { type: 'string', description: 'Their own number: a 10-digit Indian mobile, or a full number with country code.' },
+        confirmed: { type: 'boolean', description: 'true only after you read the number back and they said yes.' }
+      },
+      required: ['phone']
+    }
+  },
+  {
     name: 'cant_do_yet',
     description: 'Call this when the person asks for something you have no tool or way to do (not a question you can answer). It records the request so the Margyn team can add it. Describe it generically with NO names, amounts, phone numbers or company details. Then tell them honestly you cannot do that yet, and offer the nearest thing you can do.',
     input_schema: {
@@ -175,7 +188,7 @@ function whoFromWhatsApp(accountId, sender) {
   return { accountId, key, owner: false, memberId: sender.id || null };
 }
 function whoFromApp(user) {
-  if (!user.member) return { accountId: user.id, key: 'owner', owner: true, memberId: null };
+  if (!user.member) return { accountId: user.id, key: 'owner', owner: true, memberId: null, app: true };
   const perms = user.member.permissions || [];
   return { accountId: user.id, key: 'login:' + (user.auth_id || user.member.user_id || user.member.id), owner: Array.isArray(perms) && perms.includes('edit'), memberId: null, app: true };
 }
@@ -290,6 +303,39 @@ async function cantDo(input, who, deps) {
   return { logged: !!what, say: 'Tell them honestly you can\'t do that yet and that the Margyn team has been told. ' + (input && input.nearest ? 'Offer: ' + String(input.nearest).slice(0, 160) : '') };
 }
 
+/** A new owner's own number. Adding one is allowed by chat; replacing one is not (it moves who can read the books). */
+async function linkWhatsApp(input, who, deps) {
+  const where = 'Settings > People';
+  if (!who.app) return { done: false, reply: 'A WhatsApp number is linked from the Margyn app, under ' + where + '.' };
+  if (who.key !== 'owner') return { done: false, reply: 'You can link your own number in the app under ' + where + '.' };
+  let phone = String((input && input.phone) || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (phone.length === 10) phone = '91' + phone;
+  if (phone.length < 11 || phone.length > 15) return { done: false, reply: 'That doesn\'t look like a full number. Send me a 10-digit mobile, or the full number with its country code.' };
+  const acct = who.accountId;
+  const p = (await selectRows('profiles', `select=whatsapp_phone&id=eq.${acct}&limit=1`))[0];
+  if (!p) return { done: false, reply: 'I couldn\'t find your account details just now. You can add the number under ' + where + '.' };
+  const had = String(p.whatsapp_phone || '').replace(/\D/g, '');
+  if (had === phone) return { done: true, reply: 'That number is already linked.' };
+  if (had) return { done: false, reply: 'This account already has a WhatsApp number (ending ' + had.slice(-4) + '). To change it, open ' + where + '.' };
+  const [main, team] = await Promise.all([
+    selectRows('profiles', `select=id&whatsapp_phone=eq.${phone}&id=neq.${acct}&limit=1`),
+    selectRows('business_stakeholders', `select=id&phone=eq.${phone}&whatsapp_access=eq.true&business_id=neq.${acct}&limit=1`)
+  ]);
+  if (main.length || team.length) return { done: false, reply: 'That number already talks to Margyn for another business. A number can do that for one business only.' };
+  if (!(input && input.confirmed === true)) return { done: false, reply: 'Read +' + phone + ' back to them and ask if it\'s right. Once they say yes, call this again with confirmed: true.' };
+  await updateRows('profiles', `id=eq.${acct}`, { whatsapp_phone: phone });
+  // Keep the People list in step, as the app's own form does. The number works without it.
+  try {
+    const rows = await selectRows('business_stakeholders', `select=id,phone,is_primary&business_id=eq.${acct}&limit=200`);
+    const row = rows.find((r) => r.is_primary) || rows.find((r) => r.phone === phone);
+    const patch = { phone, is_primary: true, whatsapp_access: false, role: 'owner' };
+    if (row) await updateRows('business_stakeholders', `id=eq.${row.id}`, patch);
+    else await insertRows('business_stakeholders', [Object.assign({ business_id: acct, name: 'Owner' }, patch)]);
+  } catch (e) { console.error('[settingsTools] people row', e.message); }
+  const hello = await ((deps && deps.watch) || require('./margynWatch')).helloOwner(acct);
+  return { done: true, messaged: !!hello.sent, reply: 'Done, +' + phone + ' is linked. ' + (hello.sent ? 'I\'ve just messaged you there.' : 'I\'ll message you there once your books are in.') };
+}
+
 /**
  * Run one tool. who: see whoFromWhatsApp / whoFromApp. Never throws.
  */
@@ -301,6 +347,7 @@ async function exec(name, input, who, deps) {
     if (name === 'remember_this') return await remember(input, who);
     if (name === 'forget_this') return await forget(input, who);
     if (name === 'my_settings') return await settings(who);
+    if (name === 'link_my_whatsapp') return await linkWhatsApp(input, who, deps);
     if (name === 'cant_do_yet') return await cantDo(input, who, deps);
     return { error: 'Unknown tool ' + name };
   } catch (e) {
