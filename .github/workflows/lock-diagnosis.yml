@@ -3,25 +3,23 @@ on: { push: { branches: ['agent-lock-diagnosis'] } }
 permissions: { contents: read }
 jobs:
   d:
-    strategy: { fail-fast: false, matrix: { os: [windows-latest, windows-2022] } }
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2022
     timeout-minutes: 5
     steps:
       - shell: pwsh
         run: |
           $dir='C:\d'; md $dir | Out-Null; icacls $dir /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
           @'
-          const fs=require('fs'),cp=require('child_process'),os=require('os'),path=require('path');const pc=process.env.COMPUTERNAME;
-          const d=fs.mkdtempSync('C:\\d\\t-');
-          const t=(name,...a)=>{const f=path.join(d,name+'.json');fs.writeFileSync(f,'x');const r=cp.spawnSync('icacls',[f,...a],{encoding:'utf8'});
-            const one=(k,fn)=>{try{fn();return k+' OK'}catch(e){return k+' '+e.code}};
-            console.log(name.padEnd(16),'icacls',r.status,'|',cp.spawnSync('icacls',[f],{encoding:'utf8'}).stdout.split('\n')[0].trim(),'|',one('read',()=>fs.readFileSync(f)),'|',one('write',()=>fs.writeFileSync(f,'y')),'|',one('reset+read',()=>{cp.execFileSync('icacls',[f,'/reset'],{stdio:'ignore'});fs.readFileSync(f)}))};
-          t('system-only','/inheritance:r','/grant:r','*S-1-5-18:F');t('bare-pc-name','/inheritance:r','/grant:r',pc+':F');t('nobody','/inheritance:r');t('admins-only','/inheritance:r','/grant:r','*S-1-5-32-544:F');
+          const fs=require('fs'),cp=require('child_process'),path=require('path');const pc=process.env.COMPUTERNAME;
+          const acl=(f)=>cp.spawnSync('icacls',[f],{encoding:'utf8'}).stdout.replace(f,'').split('\n').map(x=>x.trim()).filter(x=>x&&!/Success/.test(x)).join(' , ');
+          const one=(k,fn)=>{try{fn();return k+' OK'}catch(e){return k+' '+e.code}};
+          const roam='C:\\Users\\plainuser\\AppData\\Roaming';
+          for(const base of ['C:\\d',roam])for(const mode of [undefined,0o600]){const m=path.join(base,'Margyn'+(mode||''));fs.mkdirSync(m,{recursive:true});const f=path.join(m,'t.json');fs.writeFileSync(f,'x',mode?{mode}:{});
+            console.log('\nCASE',f);console.log(' folder',acl(m));console.log(' before',acl(f));cp.spawnSync('icacls',[f,'/inheritance:r','/grant:r',pc+':F']);console.log(' after ',acl(f));console.log(' ',one('read',()=>fs.readFileSync(f)),one('write',()=>fs.writeFileSync(f,'y')));}
           '@ | Set-Content "$dir\d.js"
           $node=(Get-Command node).Source
-          "whoami /priv | findstr Enabled`r`nwhoami /groups /fo csv | findstr /v Mandatory`r`n`"$node`" C:\d\d.js" | Set-Content "$dir\d.cmd"
+          "`"$node`" C:\d\d.js" | Set-Content "$dir\d.cmd"
           $pw=ConvertTo-SecureString ('Aa1!'+[guid]::NewGuid()) -AsPlainText -Force; New-LocalUser plainuser -Password $pw | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member plainuser -EA SilentlyContinue
           $c=New-Object pscredential("$env:COMPUTERNAME\plainuser",$pw)
           Start-Process cmd.exe -Credential $c -LoadUserProfile -WorkingDirectory $dir -Wait -ArgumentList '/c C:\d\d.cmd > C:\d\out.txt 2>&1'
           Get-Content "$dir\out.txt"
-          '--- in cmd, outside node'; icacls C:\d\out.txt /inheritance:r /grant:r '*S-1-5-18:F' | Out-Null; cmd /c 'type C:\d\out.txt > nul && echo runner admin can read'
