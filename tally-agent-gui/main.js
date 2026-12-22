@@ -70,7 +70,8 @@ function broadcastState() {
 function getDisplayState() {
   const cfg = config.load();
   return {
-    paired: !!cfg.installKey,
+    paired: !!cfg.installKey && !runtimeState.keyRejected,
+    keyRejected: !!runtimeState.keyRejected,
     company: cfg.company || '',
     apiBase: cfg.apiBase,
     tallyHost: cfg.tallyHost,
@@ -109,6 +110,7 @@ async function doSync() {
     runtimeState.lastSyncAt = Date.now();
     runtimeState.lastSyncCount = count;
     runtimeState.lastSyncError = null;
+    runtimeState.keyRejected = false;
     const v = result && result.vouchers;
     const vtxt = !v ? 'no vouchers'
       : v.error ? 'vouchers skipped'
@@ -118,7 +120,8 @@ async function doSync() {
   } catch (e) {
     runtimeState.lastSyncError = e.message;
     if (e.code === 'unauthorized') {
-      addLog(`Sync failed — cloud rejected the install key. Re-pair from this window.`);
+      runtimeState.keyRejected = true;
+      addLog(`Margyn did not accept this computer's key. Type a new pairing code to reconnect.`);
     } else {
       addLog(`Sync failed: ${e.message}`);
     }
@@ -241,6 +244,8 @@ ipcMain.handle('margyn:pair', async (_evt, { code, company }) => {
   const cfg = config.load();
   try {
     const out = await agent.performPair({ code, company, cfg, onLog: addLog });
+    runtimeState.keyRejected = false;
+    runtimeState.lastSyncError = null;
     startSyncLoop();
     broadcastState();
     return { ok: true, company: out.company_name || company };

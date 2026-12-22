@@ -11,10 +11,12 @@ let calls = [], n = 0, bad = 0, cut = false;
 const front = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   if (cut && /MargynLedgers/.test(b)) { s.writeHead(200, { 'Content-Length': '900000' }); s.write('<ENVELOPE>'); setTimeout(() => q.socket.destroy(), 200); return; }
   const r = http.request({ host: '127.0.0.1', port: 9500, method: 'POST' }, (m) => { s.writeHead(m.statusCode, m.headers); m.pipe(s); }); r.on('error', () => q.socket.destroy()); r.end(b); }); });
+const denied = new Set(); // keys Margyn has disconnected
 const cloud = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   const a = new URL(q.url, 'http://x').searchParams.get('action'); let j = {}; try { j = JSON.parse(b); } catch (e) { /* none */ }
   const now = new Date().toISOString(); calls.push({ a, kind: j.kind, v: j.agent_version, err: j.errors && j.errors.sync, rows: (j.rows || []).length, key: (q.headers.authorization || '').slice(7) });
   s.setHeader('content-type', 'application/json');
+  if (denied.has(calls[calls.length - 1].key)) { s.statusCode = 401; return s.end(JSON.stringify({ error: 'unauthorized', message: 'Invalid or revoked install key.' })); }
   s.end(JSON.stringify(a === 'pair-complete' ? { install_id: 'i' + (++n), install_key: 'key' + n, company_name: j.companyName } : { ok: true, upserted: (j.rows || []).length, received: (j.rows || []).length, server_time: now, agent: { min_version: '0.2.4' } }));
 }); });
 const env = (user) => Object.assign({}, process.env, { USERNAME: user, USERDOMAIN: PC, MARGYN_API_BASE: 'http://127.0.0.1:8099' });
@@ -70,6 +72,28 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   launch(); check(await until(() => version() === nv, 150), `after the next normal start it updates itself to ${nv}`);
   await wait(8000); await new Promise((r) => front.listen(9000, '127.0.0.1', r)); calls = [];
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv), 150), 'then Tally is opened and the books arrive, nobody touched the agent');
+  } else if (PART === 'walkin') {
+  console.log('\n9. Locked-out 0.2.4 whose pairings were all disconnected; the person double-clicks the new installer and types a new code');
+  check((await install(oldExe)) === '0.2.4', 'genuine 0.2.4 installed');
+  reset(); fs.mkdirSync(path.dirname(CFG), { recursive: true }); sh('icacls', [path.dirname(CFG), '/reset']);
+  await pair(PC); check(/EPERM/.test(await pair(PC)), '0.2.4 shows the EPERM error'); denied.add('key1'); denied.add('key2');
+  launch(PC); await wait(8000); calls = [];
+  const inst = spawn(newExe, [], { env: env(PC), stdio: 'ignore' }); inst.on('error', (e) => console.log('installer', e.message)); // no /S: as a double-click
+  check(await until(() => { try { return version() === nv; } catch (e) { return false; } }, 120), `the installer replaces the running 0.2.4 with ${nv}`);
+  check(await until(() => sh('tasklist', []).stdout.includes('Margyn Tally Agent'), 60), 'Margyn opens by itself afterwards'); await wait(10000);
+  check(calls.length > 0 && !calls.some((c) => c.a === 'ingest' && c.key !== 'key1'), 'it unlocked its file and tried the old, disconnected pairing'); stop(); await wait(1500);
+  // Same app, opened so the test can look at its window and use it.
+  spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--remote-debugging-port=9333'], { env: env(PC), stdio: 'ignore' });
+  let page = null; for (let i = 0; i < 40 && !page; i++) { await wait(1000); try { page = (await (await fetch('http://127.0.0.1:9333/json')).json()).find((x) => x.type === 'page'); } catch (e) { /* not up yet */ } }
+  const ws = new WebSocket(page.webSocketDebuggerUrl); await new Promise((r) => { ws.onopen = r; }); let mid = 0;
+  const ask = (expression) => new Promise((r) => { const id = ++mid; const on = (m) => { const d = JSON.parse(m.data); if (d.id === id) { ws.removeEventListener('message', on); r(d.result && d.result.result && d.result.result.value); } }; ws.addEventListener('message', on); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression } })); });
+  const shown = (id) => ask(`!document.getElementById('${id}').classList.contains('hidden')`);
+  let ok = false; for (let i = 0; i < 40 && !ok; i++) { await wait(1000); ok = (await shown('view-pair')) && (await shown('pair-reconnect')); }
+  check(ok, 'its window asks for a new pairing code'); calls = [];
+  await ask("document.getElementById('input-code').value='ABCD2345';document.getElementById('input-company').value='Margyn Labs';document.getElementById('btn-connect').click()");
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0 && c.key === 'key3'), 60), 'after typing the code and clicking Connect, the books are sent');
+  await wait(5000); check((await shown('view-paired')) && !(await shown('pair-error')), 'the window shows it is connected, no red error'); console.log('  window: ' + (await ask("document.getElementById('status-text').textContent+' | '+document.getElementById('kv-company').textContent+' | ledgers '+document.getElementById('kv-ledger-count').textContent"))); ws.close(); stop(); await wait(1500);
+  const k9 = await run(PC, 60); check(k9.some((c) => c.kind === 'ledgers' && c.key === 'key3'), 'still connected after closing and reopening');
   } else {
   console.log('\n7. 0.2.4 locked out of its key file (EPERM), new version on the feed, agent simply left running'); stop();
   await wait(3000); await install(oldExe); const y7 = path.join(root(), 'resources', 'app-update.yml'); fs.writeFileSync(y7, fs.readFileSync(y7, 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));
