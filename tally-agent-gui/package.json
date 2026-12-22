@@ -57,7 +57,8 @@
       "perMachine": false,
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "Margyn-Tally-Agent-Setup-${version}.${ext}"
+      "artifactName": "Margyn-Tally-Agent-Setup-${version}.${ext}",
+      "include": "installer.nsh"
     },
     "publish": [
       {
