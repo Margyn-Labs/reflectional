@@ -6,10 +6,14 @@ const [oldExe, newExe] = process.argv.slice(2).map((p) => path.resolve(p));
 const PC = process.env.COMPUTERNAME, REAL = process.env.USERNAME;
 const CFG = path.join(process.env.APPDATA, 'Margyn', 'tally-agent.json');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let calls = [], n = 0, bad = 0;
+let calls = [], n = 0, bad = 0, cut = false;
+// Stands in front of the fake Tally on 9000; when `cut` is on, the ledger answer stops partway.
+const front = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
+  if (cut && /MargynLedgers/.test(b)) { s.writeHead(200, { 'Content-Length': '900000' }); s.write('<ENVELOPE>'); setTimeout(() => q.socket.destroy(), 200); return; }
+  const r = http.request({ host: '127.0.0.1', port: 9500, method: 'POST' }, (m) => { s.writeHead(m.statusCode, m.headers); m.pipe(s); }); r.on('error', () => q.socket.destroy()); r.end(b); }); });
 const cloud = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   const a = new URL(q.url, 'http://x').searchParams.get('action'); let j = {}; try { j = JSON.parse(b); } catch (e) { /* none */ }
-  const now = new Date().toISOString(); calls.push({ a, kind: j.kind, v: j.agent_version, rows: (j.rows || []).length, key: (q.headers.authorization || '').slice(7) });
+  const now = new Date().toISOString(); calls.push({ a, kind: j.kind, v: j.agent_version, err: j.errors && j.errors.sync, rows: (j.rows || []).length, key: (q.headers.authorization || '').slice(7) });
   s.setHeader('content-type', 'application/json');
   s.end(JSON.stringify(a === 'pair-complete' ? { install_id: 'i' + (++n), install_key: 'key' + n, company_name: j.companyName } : { ok: true, upserted: (j.rows || []).length, received: (j.rows || []).length, server_time: now, agent: { min_version: '0.2.4' } }));
 }); });
@@ -26,22 +30,20 @@ const pair = (user) => new Promise((done) => {
 async function run(user, secs) { calls = []; const p = spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--hidden'], { env: env(user), stdio: 'ignore' }); p.on('error', (e) => console.log('launch', e.message));
   const end = Date.now() + secs * 1000; while (Date.now() < end && !calls.some((c) => c.a === 'health')) await wait(500);
   stop(); await wait(1500); const k = calls.filter((c) => c.a !== 'pair-complete');
-  console.log('  calls after launch: ' + (k.length ? `${k.length}; ` + [...new Set(k.map((c) => `${c.a}${c.kind ? ':' + c.kind : ''} key=${c.key}${c.v ? ' v' + c.v : ''}`))].join(', ') : 'NONE')); return k; }
+  console.log('  calls after launch: ' + (k.length ? `${k.length}; ` + [...new Set(k.map((c) => `${c.a}${c.kind ? ':' + c.kind : ''} key=${c.key}${c.v ? ' v' + c.v : ''}${c.err ? ' error: ' + c.err.slice(0, 80) : ''}`))].join(', ') : 'NONE')); return k; }
 const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok) bad++; };
 (async () => {
   await new Promise((r) => cloud.listen(8099, '127.0.0.1', r));
-  const tally = spawn(process.execPath, [path.join(__dirname, 'mock-tally.js')], { stdio: 'ignore', env: Object.assign({}, process.env, { MOCK_BOOK: 'demo' }) }); await wait(1500);
+  const tally = spawn(process.execPath, [path.join(__dirname, 'mock-tally.js')], { stdio: 'ignore', env: Object.assign({}, process.env, { MOCK_BOOK: 'demo', PORT: '9500' }) }); await wait(1500); await new Promise((r) => front.listen(9000, '127.0.0.1', r));
   const reset = () => { if (fs.existsSync(CFG)) { sh('icacls', [CFG, '/reset']); fs.unlinkSync(CFG); } };
   console.log(`PC name ${PC}, real user ${REAL}`);
-  console.log('\n1. Control: 0.2.4, user name differs from PC name'); check((await install(oldExe)) === '0.2.4', 'old installer is 0.2.4');
+  console.log('\n1. Control: 0.2.4, Tally behaves'); check((await install(oldExe)) === '0.2.4', 'old installer is 0.2.4');
   reset(); await pair(REAL); check((await run(REAL, 40)).length > 0, '0.2.4 syncs on a normal PC');
-  console.log('\n2. 0.2.4, user name same as PC name'); reset(); await pair(PC); console.log(sh('icacls', [CFG]).stdout.split('\n')[0]);
-  check((await run(PC, 40)).length === 0, '0.2.4 pairs, then never contacts Margyn'); await pair(PC);
-  console.log('\n3. New installer on top, nothing else done'); const v = await install(newExe); check(v !== '0.2.4', 'new version in place');
-  let k = await run(PC, 60); check(k.some((c) => c.a === 'ingest' && c.rows > 0) && k.some((c) => c.a === 'health'), 'reads its old key and sends books, without pairing again');
-  console.log('\n4. Pair again on the new version, then restart'); const r = await pair(PC); check(/key readable: key/.test(r), 'pairing keeps a readable key');
-  k = await run(PC, 60); check(k.some((c) => c.a === 'ingest'), 'syncs after a restart'); console.log(sh('icacls', [CFG]).stdout.split('\n').slice(0, 4).join('\n'));
-  console.log('\n5. New version on a normal PC'); reset(); await pair(REAL); k = await run(REAL, 60); check(k.some((c) => c.a === 'ingest'), 'syncs'); 
-  const acl = sh('icacls', [CFG]).stdout; console.log(acl.split('\n').slice(0, 3).join('\n')); check(!/Users:|Everyone:/i.test(acl), 'key file still private to the user');
+  console.log('\n2. 0.2.4, Tally stops partway through its ledger answer'); reset(); await pair(REAL); cut = true;
+  check((await run(REAL, 45)).length === 0, '0.2.4 pairs, then never contacts Margyn');
+  console.log('\n3. New installer on top, Tally still stopping'); const v = await install(newExe); check(v !== '0.2.4', 'new version in place');
+  let k = await run(REAL, 60); check(k.some((c) => c.a === 'health' && c.err), 'Margyn hears that the sync failed, and why');
+  console.log('\n4. Tally behaves again, nothing re-paired'); cut = false;
+  k = await run(REAL, 60); check(k.some((c) => c.a === 'ingest' && c.kind === 'ledgers' && c.rows > 0) && k.some((c) => c.a === 'health'), 'books sent with the same key');
   tally.kill(); stop(); console.log(bad ? `\n${bad} FAILED` : '\nALL PASSED'); process.exit(bad ? 1 : 0);
 })();
