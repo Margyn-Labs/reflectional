@@ -1,6 +1,6 @@
 {
   "name": "margyn-tally-agent",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "private": true,
   "description": "Local desktop agent \u2014 syncs TallyPrime (HTTP/XML server, port 9000) into Margyn's cloud. PROTOTYPE.",
   "bin": {

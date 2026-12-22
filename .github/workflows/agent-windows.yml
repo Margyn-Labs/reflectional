@@ -1,0 +1,23 @@
+name: Tally agent on Windows
+on:
+  push:
+    branches: ['agent-*']
+    paths: ['tally-agent/**', 'tally-agent-gui/**', '.github/workflows/agent-windows.yml']
+permissions: { contents: read }
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          npm ci --no-audit --no-fund
+          npx electron-builder --win nsis --x64 --publish never
+        working-directory: tally-agent-gui
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - run: |
+          curl.exe -sSfL -o old.exe https://pub-432244bb0d9047989ffc94163a2fea75.r2.dev/tally-agent/Margyn-Tally-Agent-Setup.exe
+          node tally-agent/installer.win.e2e.js old.exe (Get-ChildItem tally-agent-gui/dist/*Setup-*.exe | Select-Object -First 1).FullName
