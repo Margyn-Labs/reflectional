@@ -8,7 +8,7 @@ jobs:
   installer:
     runs-on: windows-2022
     timeout-minutes: 22
-    strategy: { fail-fast: false, matrix: { part: [stall, locked] } }
+    strategy: { fail-fast: false, matrix: { part: [stall, locked, walkin] } }
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v4
