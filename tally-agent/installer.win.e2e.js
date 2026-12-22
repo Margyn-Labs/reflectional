@@ -79,7 +79,9 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   await pair(PC); check(/EPERM/.test(await pair(PC)), '0.2.4 shows the EPERM error'); denied.add('key1'); denied.add('key2');
   launch(PC); await wait(8000); calls = [];
   const inst = spawn(newExe, [], { env: env(PC), stdio: 'ignore' }); inst.on('error', (e) => console.log('installer', e.message)); // no /S: as a double-click
-  check(await until(() => { try { return version() === nv; } catch (e) { return false; } }, 120), `the installer replaces the running 0.2.4 with ${nv}`);
+  const seen = new Set(); let up = false; // whatever box Windows or the installer shows, read it and click OK as the person would
+  for (let i = 0; i < 30 && !up; i++) { await wait(2000); sh('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'click-ok.ps1')]).stdout.split(/\r?\n/).filter((x) => x.trim()).forEach((x) => { if (!seen.has(x)) { seen.add(x); console.log('  screen: ' + x.slice(0, 260)); } }); try { up = version() === nv; } catch (e) { /* being replaced */ } }
+  check(up, `the installer replaces the running 0.2.4 with ${nv}`);
   check(await until(() => sh('tasklist', []).stdout.includes('Margyn Tally Agent'), 60), 'Margyn opens by itself afterwards'); await wait(10000);
   check(calls.length > 0 && !calls.some((c) => c.a === 'ingest' && c.key !== 'key1'), 'it unlocked its file and tried the old, disconnected pairing'); stop(); await wait(1500);
   // Same app, opened so the test can look at its window and use it.
