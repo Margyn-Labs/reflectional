@@ -9,7 +9,8 @@ Add-LocalGroupMember -SID S-1-5-32-545 -Member plainuser -ErrorAction SilentlyCo
 $node = (Get-Command node).Source
 @"
 `$env:USERNAME = 'plainuser'; `$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-`$env:APPDATA = [Environment]::GetFolderPath('ApplicationData'); `$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+`$env:APPDATA = "`$env:USERPROFILE\AppData\Roaming"; `$env:LOCALAPPDATA = "`$env:USERPROFILE\AppData\Local"
+New-Item -ItemType Directory `$env:APPDATA, "`$env:LOCALAPPDATA\Programs" -Force | Out-Null
 `$env:TEMP = "`$env:LOCALAPPDATA\Temp"; `$env:TMP = `$env:TEMP; New-Item -ItemType Directory `$env:TEMP -Force | Out-Null
 "running as `$(whoami); admin: `$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')); profile `$env:USERPROFILE"
 & '$node' $dir\tally-agent\installer.win.e2e.js $dir\old.exe $dir\new.exe 2>&1
