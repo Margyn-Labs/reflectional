@@ -179,6 +179,7 @@ function getDisplayState() {
     paired: !!cfg.installKey && !runtimeState.keyRejected,
     keyRejected: runtimeState.keyRejected,
     company: cfg.company || '',
+    version: CODE_VERSION,
     apiBase: cfg.apiBase,
     tallyHost: cfg.tallyHost,
     tallyPort: cfg.tallyPort,

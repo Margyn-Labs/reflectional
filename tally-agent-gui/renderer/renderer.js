@@ -41,6 +41,7 @@ function escapeHtml(s) {
 
 function applyState(state) {
   if (!state) return;
+  document.getElementById('app-version').textContent = state.version ? 'Version ' + state.version : '';
 
   // Keep settings inputs in sync whenever we're not actively editing them.
   document.getElementById('input-apibase').value = state.apiBase || '';

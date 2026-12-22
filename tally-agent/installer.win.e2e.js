@@ -11,13 +11,13 @@ let calls = [], n = 0, bad = 0, cut = false;
 const front = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   if (cut && /MargynLedgers/.test(b)) { s.writeHead(200, { 'Content-Length': '900000' }); s.write('<ENVELOPE>'); setTimeout(() => q.socket.destroy(), 200); return; }
   const r = http.request({ host: '127.0.0.1', port: 9500, method: 'POST' }, (m) => { s.writeHead(m.statusCode, m.headers); m.pipe(s); }); r.on('error', () => q.socket.destroy()); r.end(b); }); });
-const denied = new Set(); // keys Margyn has disconnected
+let forceId = null; const denied = new Set(); // keys Margyn has disconnected
 const cloud = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
   const a = new URL(q.url, 'http://x').searchParams.get('action'); let j = {}; try { j = JSON.parse(b); } catch (e) { /* none */ }
   const now = new Date().toISOString(); calls.push({ a, kind: j.kind, v: j.agent_version, err: j.errors && j.errors.sync, rows: (j.rows || []).length, key: (q.headers.authorization || '').slice(7) });
   s.setHeader('content-type', 'application/json');
   if (denied.has(calls[calls.length - 1].key)) { s.statusCode = 401; return s.end(JSON.stringify({ error: 'unauthorized', message: 'Invalid or revoked install key.' })); }
-  s.end(JSON.stringify(a === 'pair-complete' ? { install_id: 'i' + (++n), install_key: 'key' + n, company_name: j.companyName } : { ok: true, upserted: (j.rows || []).length, received: (j.rows || []).length, server_time: now, agent: { min_version: '0.2.4' } }));
+  s.end(JSON.stringify(a === 'pair-complete' ? { install_id: (++n, forceId || 'i' + n), install_key: 'key' + n, company_name: j.companyName } : { ok: true, upserted: (j.rows || []).length, received: (j.rows || []).length, server_time: now, agent: { min_version: '0.2.4' } }));
 }); });
 const env = (user) => Object.assign({}, process.env, { USERNAME: user, USERDOMAIN: PC, MARGYN_API_BASE: 'http://127.0.0.1:8099' });
 const sh = (c, a, e) => spawnSync(c, a, { env: e || process.env, encoding: 'utf8' });
@@ -72,6 +72,29 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   launch(); check(await until(() => version() === nv, 150), `after the next normal start it updates itself to ${nv}`);
   await wait(8000); await new Promise((r) => front.listen(9000, '127.0.0.1', r)); calls = [];
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv), 150), 'then Tally is opened and the books arrive, nobody touched the agent');
+  } else if (PART === 'ota') {
+  console.log('\n10. Over the air: the live 0.2.11 finds the signed 0.2.12 code file by itself; no installer, nobody touches it');
+  const OTA = path.join(__dirname, 'ota'), man = JSON.parse(fs.readFileSync(path.join(OTA, 'code.json'))); let asked = [];
+  http.createServer((q, r) => { const f = path.join(OTA, path.basename(new URL(q.url, 'http://x').pathname)); asked.push(path.basename(f)); if (!fs.existsSync(f)) { r.statusCode = 404; return r.end(); } fs.createReadStream(f).pipe(r); }).listen(8097, '127.0.0.1');
+  process.env.MARGYN_CODE_FEED = 'http://127.0.0.1:8097/code.json'; process.env.MARGYN_CODE_FIRST_CHECK_S = '8';
+  const code = path.join(process.env.APPDATA, 'Margyn', 'code'), st = () => { try { return JSON.parse(fs.readFileSync(path.join(code, 'state.json'))); } catch (e) { return {}; } };
+  const vs = () => [...new Set(calls.filter((c) => c.a === 'health').map((c) => c.v))].join(','), h = () => require('crypto').createHash('sha256').update(fs.readFileSync(path.join(root(), 'Margyn Tally Agent.exe'))).digest('hex');
+  check((await install(oldExe)) === '0.2.11', 'live 0.2.11 installed'); const h0 = h();
+  reset(); forceId = '11111111-1111-4111-8111-111111111111'; await pair(REAL); calls = []; launch(); await wait(30000);
+  check(asked.includes('code.json') && !asked.includes(man.file) && vs() === '0.2.11', `another PC looks, sees it is not for it, stays on ${vs()}`); stop(); await wait(1500);
+  reset(); forceId = man.installs[0]; await pair(REAL); calls = []; asked = []; launch();
+  check(await until(() => asked.includes(man.file), 60), 'the chosen PC downloads the update');
+  check(await until(() => calls.some((c) => c.a === 'health' && c.v === man.version), 90), `it restarts itself and reports ${man.version}`);
+  check(calls.some((c) => c.kind === 'ledgers' && c.rows > 0), 'books still sent, not re-paired'); await wait(65000);
+  check(!st().trying && st().current === man.version, 'after a minute it is marked as working'); check(h() === h0, 'the program file itself never changed'); stop(); await wait(1500);
+  delete process.env.MARGYN_CODE_FEED; calls = [];
+  spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--remote-debugging-port=9334'], { env: env(REAL), stdio: 'ignore' });
+  check(await until(() => vs() === man.version, 60), 'after switching the PC off and on it is still on the new version');
+  const pg = (await (await fetch('http://127.0.0.1:9334/json')).json()).find((x) => x.type === 'page'), ws = new WebSocket(pg.webSocketDebuggerUrl); await new Promise((r) => { ws.onopen = r; });
+  const txt = await new Promise((r) => { ws.onmessage = (m) => r(JSON.parse(m.data).result.result.value); ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: "(()=>{const e=document.getElementById('app-version'),b=e.getBoundingClientRect();return e.textContent+' | visible '+(b.height>0&&b.bottom<=innerHeight)})()" } })); });
+  check(txt === `Version ${man.version} | visible true`, 'the window shows: ' + txt); ws.close(); stop(); await wait(1500);
+  fs.writeFileSync(path.join(code, 'code-0.2.99.asar'), 'broken'); fs.writeFileSync(path.join(code, 'state.json'), JSON.stringify({ current: '0.2.99' })); calls = []; launch();
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0), 60), 'a broken update falls back to the installed version and keeps syncing'); await wait(3000); console.log('  running after the broken one: ' + vs() + '; marked bad: ' + (st().bad || []).join(',')); stop();
   } else if (PART === 'walkin') {
   console.log('\n9. Locked-out 0.2.4 whose pairings were all disconnected; the person double-clicks the new installer and types a new code');
   check((await install(oldExe)) === '0.2.4', 'genuine 0.2.4 installed');
