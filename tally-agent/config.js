@@ -42,10 +42,46 @@ function currentFinancialYear() {
   };
 }
 
+const icacls = (...args) => execFileSync('icacls', [CONFIG_PATH, ...args], { stdio: 'ignore', windowsHide: true });
+const denied = (e) => !!e && (e.code === 'EPERM' || e.code === 'EACCES');
+
+/* Agents up to 0.2.10 could lock themselves out of this file ("EPERM: operation not permitted, open
+ * ...tally-agent.json"): the lock named the bare Windows user, which on some PCs is not the person running the
+ * agent. Pairing reached Margyn but the key could never be saved or read. These two repair it unaided. */
+let resetTriedAt = 0;
+function resetAccess() {
+  if (process.platform !== 'win32' || Date.now() - resetTriedAt < 60000) return false;
+  resetTriedAt = Date.now();
+  try { icacls('/reset'); return true; } catch (e) { return false; }
+}
+function readConfig() {
+  try { return fs.readFileSync(CONFIG_PATH, 'utf8'); } catch (e) {
+    if (!denied(e) || !resetAccess()) throw e;
+    return fs.readFileSync(CONFIG_PATH, 'utf8');
+  }
+}
+function writeConfig(text) {
+  const write = () => fs.writeFileSync(CONFIG_PATH, text, { mode: 0o600 });
+  try { return write(); } catch (e) { if (!denied(e)) throw e; }
+  if (resetAccess()) { try { return write(); } catch (e) { if (!denied(e)) throw e; } }
+  fs.rmSync(CONFIG_PATH, { force: true }); // the folder is ours even when the file is not: start a fresh file
+  write();
+}
+
+/** Keep the file to this user. Best effort, and never at the cost of the agent's own access. */
+function lockDown() {
+  try {
+    if (process.platform !== 'win32') { fs.chmodSync(CONFIG_PATH, 0o600); return; }
+    const pc = process.env.USERDOMAIN;
+    icacls('/inheritance:r', '/grant:r', `${pc ? pc + '\\' : ''}${process.env.USERNAME}:F`);
+    fs.closeSync(fs.openSync(CONFIG_PATH, 'r+'));
+  } catch (e) { if (process.platform === 'win32') { try { icacls('/reset'); } catch (e2) { /* ignore */ } } }
+}
+
 function load() {
   let file = {};
   try {
-    file = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    file = JSON.parse(readConfig());
   } catch (e) {
     file = {};
   }
@@ -81,19 +117,12 @@ function save(patch) {
   fs.mkdirSync(dir, { recursive: true });
 
   let existing = {};
-  try { existing = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch (e) { /* new file */ }
+  try { existing = JSON.parse(readConfig()); } catch (e) { /* new file */ }
 
   const next = { ...existing, ...patch };
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { mode: 0o600 });
+  writeConfig(JSON.stringify(next, null, 2));
 
-  // Best-effort lock-down; never fatal.
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('icacls', [CONFIG_PATH, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
-    } else {
-      fs.chmodSync(CONFIG_PATH, 0o600);
-    }
-  } catch (e) { /* ignore */ }
+  lockDown();
 
   return next;
 }

@@ -590,7 +590,7 @@ function buildBillsRequest({ company, toDate, direction, legacy = false }) {
 /* Transport                                                          */
 /* ------------------------------------------------------------------ */
 
-function postXml({ host, port, xml, timeoutMs = 30000, onSlow }) {
+function postXml({ host, port, xml, timeoutMs = 30000, hardLimitMs, onSlow }) {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(xml, 'utf8');
     // Real TallyPrime can pop up an error dialog on its own screen for a
@@ -604,7 +604,14 @@ function postXml({ host, port, xml, timeoutMs = 30000, onSlow }) {
         'Check the Tally window on that PC — it may be showing a dialog box waiting for you to click OK.\n'
       )))();
     }, slowWarnAt);
-    const clearSlow = () => clearTimeout(slowTimer);
+    // req.setTimeout only counts silence. An answer that drips without ending needs an overall limit too.
+    const hardTimer = setTimeout(() => {
+      const err = new Error('Tally request timed out: its answer never finished.');
+      err.code = 'TALLY_TIMEOUT';
+      reject(err);
+      req.destroy(err);
+    }, hardLimitMs || Math.max(timeoutMs * 5, 300000));
+    const clearSlow = () => { clearTimeout(slowTimer); clearTimeout(hardTimer); };
 
     const req = http.request(
       {
@@ -620,8 +627,19 @@ function postXml({ host, port, xml, timeoutMs = 30000, onSlow }) {
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
+        // Tally closed or crashed partway through its answer: 'end' never comes and req gets no 'error', so
+        // without this the sync waited forever, reported nothing and blocked every later sync.
+        const cut = (e) => {
+          clearSlow();
+          if (e && e.code === 'TALLY_TIMEOUT') return reject(e);
+          reject(new Error(`Connection to Tally at ${host}:${port} failed (Tally stopped partway through its answer). ` +
+            'Check that Tally is still open; the next sync tries again.'));
+        };
+        res.on('error', cut);
+        res.on('close', () => { if (!res.complete) cut(); });
         res.on('end', () => {
           clearSlow();
+          if (!res.complete) return cut();
           const text = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode !== 200) {
             reject(new Error(`Tally responded ${res.statusCode}: ${text.slice(0, 300)}`));

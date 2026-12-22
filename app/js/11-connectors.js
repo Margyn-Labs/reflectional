@@ -189,8 +189,9 @@ async function disconnectShopify(){
    ============================================================ */
 // Stable name, always the newest build. Agents from 0.2.0 on also update themselves from the same folder.
 // 21 Dec 2026: new installs get 0.2.10 from the site (setup window stays open until paired, setup closes
-// stuck copies). R2 latest.yml is deliberately left at 0.2.4 so installed agents don't auto-update.
-const MARGYN_TALLY_AGENT_DOWNLOAD = 'https://www.margynlabs.com/agent/Margyn-Tally-Agent-Setup-0.2.10.exe';
+// stuck copies). 22 Dec: 0.2.11 (no longer locks itself out of its own settings file; survives Tally cutting out
+// mid-answer; setup really closes a running copy). R2 latest.yml is deliberately left at 0.2.4 so installed agents don't auto-update.
+const MARGYN_TALLY_AGENT_DOWNLOAD = 'https://www.margynlabs.com/agent/Margyn-Tally-Agent-Setup-0.2.11.exe';
 const MARGYN_TALLY_AGENT_MIN = [0, 2, 3];
 /* Agents before 0.2.3 read only the current day's vouchers from Tally and cannot update themselves. */
 function tallyAgentOutdated(v){
