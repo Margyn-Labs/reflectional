@@ -1,5 +1,5 @@
 # CI only: runs installer.win.e2e.js as an ordinary (non-admin) Windows user, as on a customer's PC.
-param([string]$Old, [string]$New)
+param([string]$Old, [string]$New, [string]$Part = 'stall')
 $dir = 'C:\agenttest'; New-Item -ItemType Directory $dir -Force | Out-Null
 icacls $dir /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
 Copy-Item tally-agent $dir -Recurse; Copy-Item $Old "$dir\old.exe"; Copy-Item $New "$dir\new.exe"
@@ -13,7 +13,7 @@ $node = (Get-Command node).Source
 New-Item -ItemType Directory `$env:APPDATA, "`$env:LOCALAPPDATA\Programs" -Force | Out-Null
 `$env:TEMP = "`$env:LOCALAPPDATA\Temp"; `$env:TMP = `$env:TEMP; New-Item -ItemType Directory `$env:TEMP -Force | Out-Null
 "running as `$(whoami); admin: `$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')); profile `$env:USERPROFILE"
-& '$node' $dir\tally-agent\installer.win.e2e.js $dir\old.exe $dir\new.exe 2>&1
+& '$node' $dir\tally-agent\installer.win.e2e.js $dir\old.exe $dir\new.exe $Part 2>&1
 "EXIT `$LASTEXITCODE"
 "@ | Set-Content "$dir\run.ps1"
 $cred = New-Object pscredential("$env:COMPUTERNAME\plainuser", $pw)
