@@ -6,7 +6,7 @@ on:
 permissions: { contents: read }
 jobs:
   installer:
-    runs-on: windows-latest
+    runs-on: windows-2022 # enforces the file lock the way customers' PCs do; windows-latest (2025) did not
     timeout-minutes: 22
     strategy: { fail-fast: false, matrix: { part: [stall, locked] } }
     defaults: { run: { shell: pwsh } }

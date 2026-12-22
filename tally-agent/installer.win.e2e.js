@@ -42,7 +42,7 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   console.log(`PC name ${PC}, real user ${REAL}`);
   let k; const PART = process.argv[4] || 'stall';
   // --- hands-off routes: nobody touches the agent; the PC is only switched off and on (agent starts at sign-in with --hidden) ---
-  const launch = () => spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--hidden'], { env: env(REAL), stdio: 'ignore' });
+  const launch = (user) => spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--hidden'], { env: env(user || REAL), stdio: 'ignore' });
   const until = async (f, secs) => { const e = Date.now() + secs * 1000; while (Date.now() < e) { if (f()) return true; await wait(1000); } return false; };
   const setCfg = (patch) => { const c = JSON.parse(fs.readFileSync(CFG)); fs.writeFileSync(CFG, JSON.stringify(Object.assign(c, patch))); };
   const feed = path.join(__dirname, 'feed'); fs.mkdirSync(feed, { recursive: true });
@@ -73,13 +73,14 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   } else {
   console.log('\n7. 0.2.4 locked out of its key file (EPERM), new version on the feed, agent simply left running'); stop();
   await wait(3000); await install(oldExe); const y7 = path.join(root(), 'resources', 'app-update.yml'); fs.writeFileSync(y7, fs.readFileSync(y7, 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));
-  reset(); const first = await pair(REAL); sh('icacls', [CFG, '/inheritance:r', '/grant:r', '*S-1-5-18:F']); // file lets in only Windows itself
-  const second = await pair(REAL); check(/EPERM/.test(second), 'pairing on 0.2.4 shows the EPERM error');
-  calls = []; launch(); await wait(30000); check(calls.length === 0, '0.2.4 is silent');
+  // The real thing: user name = PC name, 0.2.4's own code sets the lock.
+  reset(); const first = await pair(PC); console.log('  ' + sh('icacls', [CFG]).stdout.split('\n')[0].trim());
+  const second = await pair(PC); check(/EPERM: operation not permitted, open/.test(second), 'pairing on 0.2.4 shows the EPERM error');
+  calls = []; launch(PC); await wait(30000); check(calls.length === 0, '0.2.4 is silent');
   check(await until(() => version() === nv, 150), `it updates itself to ${nv} while running, no restart`);
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0), 90), 'the new version repairs the file and sends the books, nobody touched anything');
   console.log('  key used: ' + [...new Set(calls.map((c) => c.key))].join(', ') + '; ' + first); stop();
-  sh('icacls', [CFG, '/inheritance:r', '/grant:r', '*S-1-5-18:F']); check(/key readable: key/.test(await pair(REAL)), 'pairing on the new version works even when locked out');
+  sh('icacls', [CFG, '/inheritance:r', '/grant:r', '*S-1-5-18:F']); check(/key readable: key/.test(await pair(PC)), 'pairing on the new version works even when locked out');
   }
   tally.kill(); stop(); console.log(bad ? `\n${bad} FAILED` : '\nALL PASSED'); process.exit(bad ? 1 : 0);
 })();
