@@ -70,6 +70,21 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   launch(); check(await until(() => version() === nv, 150), `after the next normal start it updates itself to ${nv}`);
   await wait(8000); await new Promise((r) => front.listen(9000, '127.0.0.1', r)); calls = [];
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv), 150), 'then Tally is opened and the books arrive, nobody touched the agent');
+  } else if (PART === 'files') {
+  console.log('\n8. Real 0.2.4, locked out; only text files are replaced (no new program)');
+  check((await install(oldExe)) === '0.2.4', 'genuine 0.2.4 installed');
+  const acl = () => sh('icacls', [CFG]).stdout.replace(CFG, '').split('\n').map((x) => x.trim()).filter((x) => x && !/Success/.test(x)).join(', ');
+  reset(); fs.mkdirSync(path.dirname(CFG), { recursive: true }); sh('icacls', [path.dirname(CFG), '/reset']);
+  await pair(PC); check(/EPERM/.test(await pair(PC)), '0.2.4 shows the EPERM error');
+  calls = []; launch(PC); await wait(25000); check(calls.length === 0, '0.2.4 is silent');
+  const exe = path.join(root(), 'Margyn Tally Agent.exe'), hash = () => require('crypto').createHash('sha256').update(fs.readFileSync(exe)).digest('hex'), h = hash();
+  const dst = path.join(root(), 'resources', 'tally-agent'); console.log('  folder: ' + dst);
+  for (const f of ['config.js', 'tallyClient.js', 'package.json']) fs.copyFileSync(path.join(__dirname, f), path.join(dst, f)); // agent still running
+  check(true, 'files replaced while the agent was running'); stop(); await wait(1500);
+  let k8 = await run(PC, 60); check(k8.some((c) => c.kind === 'ledgers' && c.rows > 0), 'after quit and open: repairs the lock and sends the books, not re-paired');
+  check(k8.some((c) => c.v === '0.2.5') || version() === '0.2.5', 'reports itself as 0.2.5'); console.log('  lock now: ' + acl());
+  sh('icacls', [CFG, '/inheritance:r', '/grant:r', PC + ':F']); check(/key readable: key/.test(await pair(PC)), 'pairing again works while locked out');
+  k8 = await run(PC, 60); check(k8.some((c) => c.kind === 'ledgers' && c.rows > 0), 'syncs with the new pairing'); check(hash() === h, 'the program itself is unchanged');
   } else {
   console.log('\n7. 0.2.4 locked out of its key file (EPERM), new version on the feed, agent simply left running'); stop();
   await wait(3000); await install(oldExe); const y7 = path.join(root(), 'resources', 'app-update.yml'); fs.writeFileSync(y7, fs.readFileSync(y7, 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));

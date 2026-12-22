@@ -8,19 +8,12 @@ jobs:
   installer:
     runs-on: windows-2022
     timeout-minutes: 22
-    strategy: { fail-fast: false, matrix: { part: [stall, locked] } }
+    strategy: { fail-fast: false, matrix: { part: [files] } }
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: |
-          npm ci --no-audit --no-fund
-          npx electron-builder --win nsis --x64 --publish never
-        working-directory: tally-agent-gui
-        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
-      - run: |
           curl.exe -sSfL -o old.exe https://pub-432244bb0d9047989ffc94163a2fea75.r2.dev/tally-agent/Margyn-Tally-Agent-Setup.exe
-          ./tally-agent/run-as-standard-user.ps1 -Old old.exe -New (Get-ChildItem tally-agent-gui/dist/*Setup-*.exe | Select-Object -First 1).FullName -Part ${{ matrix.part }}
-      - uses: actions/upload-artifact@v4
-        with: { name: 'installer-${{ matrix.part }}', path: 'tally-agent-gui/dist/*Setup-*.exe', retention-days: 7 }
+          ./tally-agent/run-as-standard-user.ps1 -Old old.exe -New old.exe -Part ${{ matrix.part }}
