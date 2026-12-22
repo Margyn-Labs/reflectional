@@ -1,0 +1,38 @@
+name: Tally agent key file (Windows)
+on:
+  push:
+    paths: ['tally-agent/config.js', 'tally-agent/lockout.win.test.js', '.github/workflows/agent-lockout.yml']
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    defaults: { run: { shell: pwsh, working-directory: tally-agent } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: What a bare name equal to the PC name means to Windows
+        run: |
+          Set-Content probe.txt x
+          icacls probe.txt /inheritance:r /grant:r "$($env:COMPUTERNAME):F"; icacls probe.txt
+          try { (New-Object Security.Principal.NTAccount($env:COMPUTERNAME)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { "$_" }
+          exit 0
+      - name: Same-name account, old code then new code
+        run: |
+          $n = $env:COMPUTERNAME; $dir = "C:\agenttest"; New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item config.js, config-0.2.4.test-fixture.js, lockout.win.test.js $dir; icacls $dir /grant "*S-1-1-0:(OI)(CI)F" | Out-Null
+          $pw = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
+          function Try-User($name) {
+            try { New-LocalUser $name -Password $pw -ErrorAction Stop | Out-Null } catch { Write-Host "cannot create user '$name': $_"; return }
+            Add-LocalGroupMember -SID S-1-5-32-545 -Member "$n\$name" -ErrorAction SilentlyContinue
+            $cred = New-Object pscredential("$n\$name", $pw); $node = (Get-Command node).Source
+            foreach ($s in @(@('config-0.2.4.test-fixture.js','pair'), @('config-0.2.4.test-fixture.js','pair'), @('config.js','must-read'), @('config.js','pair'), @('config.js','must-read'))) {
+              $app = "$dir\appdata-$name"; New-Item -ItemType Directory $app -Force | Out-Null
+              $p = Start-Process cmd.exe -Credential $cred -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru -ArgumentList "/c set APPDATA=$app&& set USERNAME=$name&& set USERDOMAIN=$n&& `"$node`" lockout.win.test.js $($s[0]) $($s[1]) > out.txt 2>&1"
+              Write-Host "[$name] $($s -join ' ') -> exit $($p.ExitCode)"; Get-Content out.txt
+              if ($s[1] -eq 'must-read' -and $p.ExitCode -ne 0) { $script:bad = 1 }
+              icacls "$app\Margyn\tally-agent.json"
+            }
+          }
+          Try-User 'plainuser'
+          Try-User $n
+          if ($bad) { exit 1 }; exit 0

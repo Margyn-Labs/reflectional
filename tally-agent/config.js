@@ -42,10 +42,39 @@ function currentFinancialYear() {
   };
 }
 
+const icacls = (...args) => execFileSync('icacls', [CONFIG_PATH, ...args], { stdio: 'ignore', windowsHide: true });
+const denied = (e) => !!e && (e.code === 'EPERM' || e.code === 'EACCES');
+
+/**
+ * Read the settings file, repairing it first if this user is locked out of it. Agents up to 0.2.10
+ * locked the file to the bare user name; when the PC has the same name, Windows takes that to be the
+ * PC, so the agent paired and then could never read its own key again. The person running the agent
+ * owns the file, and an owner may always reset its permissions.
+ */
+function readConfig() {
+  try { return fs.readFileSync(CONFIG_PATH, 'utf8'); } catch (e) {
+    if (process.platform !== 'win32' || !denied(e)) throw e;
+    icacls('/reset');
+    return fs.readFileSync(CONFIG_PATH, 'utf8');
+  }
+}
+
+/** Keep the file to this user. Best effort, and never at the cost of the agent's own access. */
+function lockDown() {
+  try {
+    if (process.platform !== 'win32') { fs.chmodSync(CONFIG_PATH, 0o600); return; }
+    const user = process.env.USERNAME, pc = process.env.USERDOMAIN;
+    icacls('/inheritance:r', '/grant:r', `${pc ? pc + '\\' : ''}${user}:F`);
+    fs.closeSync(fs.openSync(CONFIG_PATH, 'r+'));
+  } catch (e) {
+    if (process.platform === 'win32') { try { icacls('/reset'); } catch (e2) { /* ignore */ } }
+  }
+}
+
 function load() {
   let file = {};
   try {
-    file = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    file = JSON.parse(readConfig());
   } catch (e) {
     file = {};
   }
@@ -81,20 +110,12 @@ function save(patch) {
   fs.mkdirSync(dir, { recursive: true });
 
   let existing = {};
-  try { existing = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch (e) { /* new file */ }
+  try { existing = JSON.parse(readConfig()); } catch (e) { /* new file */ }
 
   const next = { ...existing, ...patch };
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { mode: 0o600 });
 
-  // Best-effort lock-down; never fatal.
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('icacls', [CONFIG_PATH, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
-    } else {
-      fs.chmodSync(CONFIG_PATH, 0o600);
-    }
-  } catch (e) { /* ignore */ }
-
+  lockDown();
   return next;
 }
 
