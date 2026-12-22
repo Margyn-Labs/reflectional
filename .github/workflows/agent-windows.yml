@@ -20,4 +20,4 @@ jobs:
         env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
       - run: |
           curl.exe -sSfL -o old.exe https://pub-432244bb0d9047989ffc94163a2fea75.r2.dev/tally-agent/Margyn-Tally-Agent-Setup.exe
-          node tally-agent/installer.win.e2e.js old.exe (Get-ChildItem tally-agent-gui/dist/*Setup-*.exe | Select-Object -First 1).FullName
+          ./tally-agent/run-as-standard-user.ps1 -Old old.exe -New (Get-ChildItem tally-agent-gui/dist/*Setup-*.exe | Select-Object -First 1).FullName
