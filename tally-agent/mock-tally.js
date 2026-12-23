@@ -310,7 +310,7 @@ function companyXml() {
     <LASTVOUCHERDATE TYPE="Date">${lastVoucherDate()}</LASTVOUCHERDATE>
     <ALTMSTID TYPE="Number"> 3400</ALTMSTID><ALTVCHID TYPE="Number"> ${maxAlt}</ALTVCHID>
     <ISACTIVECOMPANY TYPE="Logical">Yes</ISACTIVECOMPANY>
-   </COMPANY></COLLECTION></DATA></BODY></ENVELOPE>`;
+   </COMPANY>${process.env.MOCK_SECOND ? `<COMPANY NAME="${xmlEscape(process.env.MOCK_SECOND)}" RESERVEDNAME=""><BOOKSFROM TYPE="Date">20240401</BOOKSFROM></COMPANY>` : ''}</COLLECTION></DATA></BODY></ENVELOPE>`;
 }
 
 function voucherTypesXml() {

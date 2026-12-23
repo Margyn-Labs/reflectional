@@ -134,7 +134,7 @@ if (!gotLock) {
 /* Paired = has an install key Margyn still accepts. Before that the window behaves like a normal
  * window (stays open, taskbar button); after it, like a tray popup. */
 function isPairedNow() {
-  try { return !!config.load().installKey && !runtimeState.keyRejected; } catch (e) { return false; }
+  try { return !!config.load().installKey && !runtimeState.keyRejected && !runtimeState.pairAgain; } catch (e) { return false; }
 }
 /* Call whenever pairing state may have changed. */
 function refreshWindowMode() {
@@ -153,7 +153,9 @@ const runtimeState = {
   // still retried every interval: the server also answers 401 when its own database lookup fails,
   // so throwing the key away could disconnect every customer on one bad minute. We only show the
   // pairing screen so the owner can type a fresh code; a later good sync or a new pairing clears it.
-  keyRejected: false
+  keyRejected: false,
+  // The owner clicked "Pair again". The present pairing keeps syncing until a new code is accepted.
+  pairAgain: false
 };
 
 function addLog(msg) {
@@ -176,7 +178,8 @@ function broadcastState() {
 function getDisplayState() {
   const cfg = config.load();
   return {
-    paired: !!cfg.installKey && !runtimeState.keyRejected,
+    paired: !!cfg.installKey && !runtimeState.keyRejected && !runtimeState.pairAgain,
+    pairAgain: runtimeState.pairAgain && !!cfg.installKey && !runtimeState.keyRejected,
     keyRejected: runtimeState.keyRejected,
     company: cfg.company || '',
     version: CODE_VERSION,
@@ -198,6 +201,15 @@ function getDisplayState() {
 /* Sync loop — mirrors agent.js's `run` command (tick now, then every  */
 /* intervalMinutes), reusing agent.runLedgerSync() as-is.              */
 /* ------------------------------------------------------------------ */
+let listing = null; // open-company lookup in progress, for the pairing screen
+async function listCompanies() {
+  if (listing) return listing;
+  for (let i = 0; i < 20 && runtimeState.syncing; i++) await new Promise((r) => setTimeout(r, 500));
+  if (runtimeState.syncing) return [];
+  if (!listing) listing = agent.listCompanies(config.load()).catch(() => []).finally(() => { listing = null; });
+  return listing;
+}
+
 async function doSync() {
   if (runtimeState.syncing) return; // don't overlap
   const cfg = config.load();
@@ -207,6 +219,7 @@ async function doSync() {
   }
   runtimeState.syncing = true;
   broadcastState();
+  if (listing) await listing; // one conversation with Tally at a time
   addLog(`Syncing from Tally at ${cfg.tallyHost}:${cfg.tallyPort} …`);
   try {
     // runFullSync does ledgers (hard) + vouchers + bills (soft-fail, logged
@@ -226,7 +239,8 @@ async function doSync() {
     addLog(`Sync complete — ${count == null ? '?' : count} ledgers, ${vtxt}.`);
   } catch (e) {
     runtimeState.lastSyncError = e.message;
-    if (e.code === 'unauthorized') {
+    if (e.keyAccepted) runtimeState.keyRejected = false;
+    if (e.code === 'unauthorized' || e.keyRejected) {
       runtimeState.keyRejected = true;
       addLog(`Margyn did not accept this computer's key. Type a new pairing code to reconnect.`);
     } else {
@@ -357,7 +371,10 @@ ipcMain.handle('margyn:pair', async (_evt, { code, company }) => {
   try {
     const out = await agent.performPair({ code, company, cfg, onLog: addLog });
     runtimeState.keyRejected = false;
+    runtimeState.pairAgain = false;
     runtimeState.lastSyncError = null;
+    runtimeState.lastSyncAt = null;
+    runtimeState.lastSyncCount = null;
     startSyncLoop();
     broadcastState();
     return { ok: true, company: out.company_name || company };
@@ -365,6 +382,14 @@ ipcMain.handle('margyn:pair', async (_evt, { code, company }) => {
     addLog(`Pairing failed: ${e.message}`);
     return { ok: false, error: e.message };
   }
+});
+
+ipcMain.handle('margyn:companies', () => listCompanies());
+
+ipcMain.handle('margyn:pair-again', (_evt, on) => {
+  runtimeState.pairAgain = !!on;
+  broadcastState();
+  return getDisplayState();
 });
 
 ipcMain.handle('margyn:sync-now', async () => {

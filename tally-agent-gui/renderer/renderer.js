@@ -53,12 +53,13 @@ function applyState(state) {
     previousView = 'pair';
     const note = document.getElementById('pair-reconnect');
     if (note) note.classList.toggle('hidden', !state.keyRejected);
-    const companyIn = document.getElementById('input-company');
-    if (state.keyRejected && !companyIn.value && state.company) companyIn.value = state.company;
+    document.getElementById('btn-cancel-pair').classList.toggle('hidden', !state.pairAgain);
     if (viewSettings.classList.contains('hidden') === false) {
       // stay on settings if user is mid-edit there
     } else {
+      const opening = viewPair.classList.contains('hidden');
       showView('pair');
+      if (opening) loadCompanies();
     }
     return;
   }
@@ -99,14 +100,37 @@ function applyState(state) {
 }
 
 /* ---------------- pairing ---------------- */
+// Company names are long and must match Tally exactly, so offer the open ones to pick from. Typing stays
+// possible, and is the only way when Tally is closed or can't list its companies.
+const TYPE_IT = '\u0000type';
+const pickEl = document.getElementById('pick-company');
+const companyEl = document.getElementById('input-company');
+async function loadCompanies() {
+  const names = await window.margyn.companies();
+  const chosen = pickEl.value;
+  pickEl.innerHTML = '';
+  const add = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; pickEl.appendChild(o); };
+  if (names.length > 1) add('', 'Choose the company');
+  names.forEach((n) => add(n, n));
+  add(TYPE_IT, 'Type the name myself');
+  if (names.includes(chosen) || chosen === TYPE_IT) pickEl.value = chosen;
+  pickEl.classList.toggle('hidden', !names.length);
+  companyEl.classList.toggle('hidden', names.length > 0 && pickEl.value !== TYPE_IT);
+}
+const chosenCompany = () => (pickEl.classList.contains('hidden') || pickEl.value === TYPE_IT ? companyEl.value : pickEl.value).trim();
+pickEl.addEventListener('change', () => companyEl.classList.toggle('hidden', pickEl.value !== TYPE_IT));
+document.getElementById('btn-refresh-companies').addEventListener('click', loadCompanies);
+document.getElementById('btn-pair-again').addEventListener('click', () => window.margyn.pairAgain(true));
+document.getElementById('btn-cancel-pair').addEventListener('click', () => window.margyn.pairAgain(false));
+
 document.getElementById('btn-connect').addEventListener('click', async () => {
   const code = document.getElementById('input-code').value.trim();
-  const company = document.getElementById('input-company').value.trim();
+  const company = chosenCompany();
   const errEl = document.getElementById('pair-error');
   errEl.classList.add('hidden');
 
   if (!code || !company) {
-    errEl.textContent = 'Enter both the pairing code and the company name.';
+    errEl.textContent = 'Enter the pairing code and choose the company.';
     errEl.classList.remove('hidden');
     return;
   }
@@ -119,7 +143,7 @@ document.getElementById('btn-connect').addEventListener('click', async () => {
     if (!result.ok) {
       errEl.textContent = result.error || 'Pairing failed.';
       errEl.classList.remove('hidden');
-    }
+    } else document.getElementById('input-code').value = '';
   } finally {
     btn.disabled = false;
     btn.textContent = 'Connect';

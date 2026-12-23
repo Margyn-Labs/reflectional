@@ -10,6 +10,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('margyn', {
   getState: () => ipcRenderer.invoke('margyn:get-state'),
   pair: (code, company) => ipcRenderer.invoke('margyn:pair', { code, company }),
+  companies: () => ipcRenderer.invoke('margyn:companies'),
+  pairAgain: (on) => ipcRenderer.invoke('margyn:pair-again', on),
   syncNow: () => ipcRenderer.invoke('margyn:sync-now'),
   testConnection: (override) => ipcRenderer.invoke('margyn:test-connection', override),
   saveSettings: (patch) => ipcRenderer.invoke('margyn:save-settings', patch),

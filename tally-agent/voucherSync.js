@@ -497,8 +497,17 @@ async function syncVouchers(cfg, { company, fact, dryRun = false, log = () => {}
   return { upserted, received, removed, mode: 'full', diag };
 }
 
+/** Names of the companies open in Tally right now, for the pairing screen. [] when Tally can't say. */
+async function listCompanies(cfg) {
+  try {
+    const xml = await guard(cfg).run('company-facts', () => tally.postXml({ host: cfg.tallyHost, port: cfg.tallyPort, xml: tally.buildCompanyFactsRequest(), timeoutMs: 15000 }));
+    return tally.parseCompanyFacts(xml).map((f) => f.name).filter(Boolean);
+  } catch (e) { return []; }
+}
+
 module.exports = {
   syncVouchers,
+  listCompanies,
   resolveCompany,
   _internal: { baseCompanyName, choosePeriod, monthWindows, splitWindow, fyOf, calibrate, uploadWindow }
 };

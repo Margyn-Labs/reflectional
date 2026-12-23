@@ -1,12 +1,12 @@
 {
-  "version": "0.2.12",
-  "file": "code-0.2.12.asar",
-  "sha256": "6157319ea99b5df67f4a939cdbf65a9e7cf5cdc63786f5c5e989cec5a0482387",
-  "size": 2358750,
+  "version": "0.2.13",
+  "file": "code-0.2.13.asar",
+  "sha256": "527a571e94eb1d6c7ed3d4c2784f0bc4d939c3e0f8974537605d2862b22279e6",
+  "size": 2363537,
   "electron": "31",
   "installs": [
     "de68db8a-53d4-4ff2-b9e2-04573a5bac95"
   ],
-  "released_at": "2026-12-22T17:25:19.357Z",
-  "sig": "7stUuIXoYUmFpq4H0VJAohWYi5vuCSYjxL1YbMLW2kyQwDAxsAPlhxkQu8NYBss5q1Hahrw+xjclZALcxfeiDg=="
+  "released_at": "2026-12-23T07:21:19.559Z",
+  "sig": "v9Zgjc+bLFUSENNXe0CKO+OJqlxp1dEpPVgma/+XFgzF3CXJNN7/B3a+0qnBN93Snk/o5i8O8BcTD45SnDC7DQ=="
 }

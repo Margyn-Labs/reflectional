@@ -25,12 +25,15 @@
 
     <label class="field">
       <span>Tally company name</span>
+      <select id="pick-company" class="hidden"></select>
       <input id="input-company" type="text" placeholder="Exactly as shown in Tally" autocomplete="off" />
     </label>
+    <button id="btn-refresh-companies" class="btn-link btn-small">Not in the list? Open it in Tally, then click here</button>
 
     <button id="btn-connect" class="btn-primary">Connect</button>
     <p id="pair-error" class="error hidden"></p>
 
+    <button id="btn-cancel-pair" class="btn-link hidden">Back, keep the present connection</button>
     <button id="btn-show-settings-1" class="btn-link">Advanced settings</button>
   </section>
 
@@ -51,6 +54,7 @@
     <div class="log-label">Recent activity</div>
     <div id="log-area" class="log-area"></div>
 
+    <button id="btn-pair-again" class="btn-link">Pair again or change company</button>
     <button id="btn-show-settings-2" class="btn-link">Settings</button>
   </section>
 

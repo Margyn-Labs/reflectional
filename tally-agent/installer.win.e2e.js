@@ -39,7 +39,7 @@ async function run(user, secs) { calls = []; const p = spawn(path.join(root(), '
 const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok) bad++; };
 (async () => {
   await new Promise((r) => cloud.listen(8099, '127.0.0.1', r));
-  const tally = spawn(process.execPath, [path.join(__dirname, 'mock-tally.js')], { stdio: 'ignore', env: Object.assign({}, process.env, { MOCK_BOOK: 'demo', PORT: '9500' }) }); await wait(1500); await new Promise((r) => front.listen(9000, '127.0.0.1', r));
+  const tally = spawn(process.execPath, [path.join(__dirname, 'mock-tally.js')], { stdio: 'ignore', env: Object.assign({}, process.env, { MOCK_BOOK: 'demo', PORT: '9500', MOCK_SECOND: process.argv[4] === 'pairagain' ? 'Other Firm (2024-25-26)' : '' }) }); await wait(1500); await new Promise((r) => front.listen(9000, '127.0.0.1', r));
   const reset = () => { if (fs.existsSync(CFG)) { sh('icacls', [CFG, '/reset']); fs.unlinkSync(CFG); } };
   console.log(`PC name ${PC}, real user ${REAL}`);
   let k; const PART = process.argv[4] || 'stall';
@@ -95,6 +95,32 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   check(txt === `Version ${man.version} | visible true`, 'the window shows: ' + txt); ws.close(); stop(); await wait(1500);
   fs.writeFileSync(path.join(code, 'code-0.2.99.asar'), 'broken'); fs.writeFileSync(path.join(code, 'state.json'), JSON.stringify({ current: '0.2.99' })); calls = []; launch();
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0), 60), 'a broken update falls back to the installed version and keeps syncing'); await wait(3000); console.log('  running after the broken one: ' + vs() + '; marked bad: ' + (st().bad || []).join(',')); stop();
+  } else if (PART === 'pairagain') {
+  console.log('\n12. Stuck on a disconnected pairing for a company that is not open (0.2.11), then the update arrives');
+  const OTA = path.join(__dirname, 'ota'), man = JSON.parse(fs.readFileSync(path.join(OTA, 'code.json')));
+  http.createServer((q, r) => { const f = path.join(OTA, path.basename(new URL(q.url, 'http://x').pathname)); if (!fs.existsSync(f)) { r.statusCode = 404; return r.end(); } fs.createReadStream(f).pipe(r); }).listen(8097, '127.0.0.1');
+  process.env.MARGYN_CODE_FEED = 'http://127.0.0.1:8097/code.json'; process.env.MARGYN_CODE_FIRST_CHECK_S = '25';
+  let ws = null, id = 0; const wait4 = new Map();
+  const open = async () => { for (let i = 0; i < 40; i++) { try { const pg = (await (await fetch('http://127.0.0.1:9334/json')).json()).find((x) => x.type === 'page'); ws = new WebSocket(pg.webSocketDebuggerUrl); ws.onmessage = (m) => { const d = JSON.parse(m.data); if (wait4.has(d.id)) wait4.get(d.id)(d.result); }; await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; }); return; } catch (e) { await wait(1000); } } throw new Error('window not reachable'); };
+  const cdp = (method, params) => new Promise((r) => { const n = ++id; wait4.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); setTimeout(() => r({}), 15000); });
+  const js = async (expression) => { const v = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); return v.result && v.result.value; };
+  const shot = async (n) => { const v = await cdp('Page.captureScreenshot', { format: 'png' }); if (v.data) fs.writeFileSync(path.join(__dirname, '..', n + '.png'), Buffer.from(v.data, 'base64')); };
+  const seen = "[...document.querySelectorAll('section')].filter(x=>!x.classList.contains('hidden')).map(x=>x.id).join()";
+  const fits = "(()=>{const b=[...document.querySelectorAll('section:not(.hidden) button:not(.hidden), #app-version')].map(x=>x.getBoundingClientRect().bottom);return Math.max(...b)<=innerHeight})()";
+  check((await install(oldExe)) === '0.2.11', 'live 0.2.11 installed'); reset(); forceId = man.installs[0]; await pair(REAL); const oldKey = JSON.parse(fs.readFileSync(CFG)).installKey; forceId = null;
+  setCfg({ company: 'DEMO TRADERS - JB - JAIPUR' }); denied.add(oldKey); calls = [];
+  spawn(path.join(root(), 'Margyn Tally Agent.exe'), ['--remote-debugging-port=9334'], { env: env(REAL), stdio: 'ignore' }); await open(); await wait(9000);
+  check((await js(seen)) === 'view-paired' && /not open in Tally/.test(await js("document.getElementById('sync-error').textContent")), '0.2.11 is stuck: company not open, no pairing screen (same as the photo)');
+  check(await until(() => calls.some((c) => c.v === man.version), 120), `it updates itself to ${man.version}, nobody touched it`); await wait(4000); await open();
+  check((await js(seen)) === 'view-pair', 'the pairing screen is now showing'); await wait(1500);
+  const opts = await js("[...document.getElementById('pick-company').options].map(o=>o.textContent).join(' | ')"); check(opts === 'Choose the company | Margyn Labs | Other Firm (2024-25-26) | Type the name myself', 'open companies to pick from: ' + opts);
+  check(await js(fits), 'everything fits in the window'); await shot('pair');
+  await js("document.getElementById('input-code').value='WXYZ2345';const p=document.getElementById('pick-company');p.value='Margyn Labs';p.dispatchEvent(new Event('change'));document.getElementById('btn-connect').click()"); calls = calls.filter((c) => c.key !== oldKey);
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0 && c.key !== oldKey), 60), 'code typed, company picked, books sent with the new pairing'); await wait(3000);
+  check((await js(seen)) === 'view-paired' && (await js("document.getElementById('kv-company').textContent")) === 'Margyn Labs', 'window shows connected to the picked company'); check(await js(fits), 'everything fits there too'); await shot('connected');
+  await js("document.getElementById('btn-pair-again').click()"); await wait(1500); check((await js(seen)) === 'view-pair' && !(await js("document.getElementById('btn-cancel-pair').classList.contains('hidden')")), 'Pair again opens the pairing screen'); await shot('pair-again');
+  await js("document.getElementById('btn-cancel-pair').click()"); await wait(800); check((await js(seen)) === 'view-paired', 'Back keeps the present connection'); calls = []; await js("document.getElementById('btn-sync-now').click()");
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0), 40), 'and it still syncs'); stop();
   } else if (PART === 'walkin') {
   console.log('\n9. Locked-out 0.2.4 whose pairings were all disconnected; the person double-clicks the new installer and types a new code');
   check((await install(oldExe)) === '0.2.4', 'genuine 0.2.4 installed');

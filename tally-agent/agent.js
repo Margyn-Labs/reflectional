@@ -134,9 +134,14 @@ async function performPair({ code, company, cfg, onLog }) {
     throw new Error(`Pairing failed: ${e.message}`);
   }
 
+  // A new pairing is a new, empty copy in Margyn, perhaps of another company: forget how far the last
+  // pairing had read, or entries older than that would never be sent. What this Tally can safely answer is kept.
+  const st = config.load().syncState || {};
   config.save({
     installId: out.install_id,
     installKey: out.install_key,
+    companyGuid: null,
+    syncState: { blockedRequests: st.blockedRequests || [], provenRequests: st.provenRequests || [] },
     company: out.company_name || company,
     tallyProduct: info ? info.product : null,
     tallyVersion: info ? info.version : null
@@ -359,6 +364,7 @@ async function runFullSync(cfg, { dryRun = false } = {}) {
   const results = { ledgers: null, vouchers: null, bills: null };
   const health = { agent_version: AGENT_VERSION, at: new Date().toISOString(), errors: {} };
   let company = cfg.company;
+  let reported = false;
   try {
     const resolved = await voucherSync.resolveCompany(cfg, log);
     company = resolved.company;
@@ -409,9 +415,18 @@ async function runFullSync(cfg, { dryRun = false } = {}) {
     }
   } catch (e) {
     health.errors.sync = String(e.message).slice(0, 300);
+    // A sync that stops before anything is sent (company not open) used to hide that this PC's pairing had
+    // been disconnected: no pairing screen, no way forward (23 Dec 2026). So report it and hear the answer.
+    if (!dryRun && cfg.installKey && e.code !== 'unauthorized') {
+      reported = true;
+      await Promise.race([
+        cloud.health(cfg.apiBase, cfg.installKey, health).then(() => { e.keyAccepted = true; }, (h) => { if (h.code === 'unauthorized') e.keyRejected = true; }),
+        new Promise((r) => setTimeout(r, 20000).unref())
+      ]);
+    }
     throw e;
   } finally {
-    if (!dryRun && cfg.installKey) {
+    if (!dryRun && cfg.installKey && !reported) {
       cloud.health(cfg.apiBase, cfg.installKey, health).catch(() => { /* diagnostics are best-effort */ });
     }
   }
@@ -833,6 +848,7 @@ module.exports = {
   applyCommand,
   syncBills,
   performPair,
+  listCompanies: voucherSync.listCompanies,
   fetchLedgers,
   runLedgerSync,
   fetchVouchers,
