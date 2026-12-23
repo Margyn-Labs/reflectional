@@ -633,7 +633,7 @@ function firstNameOf(profile) {
 async function runWatchAll(slot, opts) {
   const o = opts || {};
   // The morning and evening may wait out a Tally sync (watchAccount), so they get most of the function's 300 s.
-  const started = Date.now(), budgetMs = o.budgetMs || (slot === 'morning' || slot === 'evening' ? 200000 : 45000);
+  const started = Date.now(), budgetMs = o.budgetMs || (slot === 'morning' || slot === 'evening' ? 200000 : 120000);   // 45 s left the last accounts out (23 Dec 2026)
   let users = [], cloud = { zoho: new Set(), odoo: new Set() }, tally = new Set();
   try {
     const rows = await selectRows('tally_installs', 'select=user_id&status=eq.active&limit=500');
@@ -659,7 +659,23 @@ async function runWatchAll(slot, opts) {
       refreshing.set(u, refreshBooks(u, { zoho: cloud.zoho.has(u), odoo: cloud.odoo.has(u), deadline }));
     }
   }
+  // First messages go before everyone's updates: a new account is last in the list, and on 23 Dec 2026 the 3 pm run
+  // ran out of time before reaching one. An owner already in touch costs a lookup; the updates below are unchanged.
+  const greeted = new Set();
+  const greet = async (u) => {
+    const h = await helloOwner(u);
+    if (!h.sent) return false;
+    greeted.add(u);
+    await logRun(u, slot, { outcome: 'sent', mode: 'on', via: h.via, to: 'owner', points: 0, message_id: h.message_id }).catch(() => {});
+    results.push({ user: u, hello: true, sent: true, via: h.via });
+    return true;
+  };
   for (const u of users) {
+    if (!fresh.has(u) || refreshing.has(u) || Date.now() - started > Math.max(30000, budgetMs / 3)) continue;
+    await greet(u);
+  }
+  for (const u of users) {
+    if (greeted.has(u)) continue;
     if (refreshing.has(u)) await refreshing.get(u);
     if (Date.now() - started > budgetMs) {
       // Say so in the account's update log, or a skipped update looks like one that never ran.
@@ -667,13 +683,7 @@ async function runWatchAll(slot, opts) {
       results.push({ user: u, skipped: 'out of time this run' }); continue;
     }
     // A new owner Margyn has never messaged gets their first message; this run's update would only repeat it.
-    if (fresh.has(u)) {
-      const h = await helloOwner(u);
-      if (h.sent) {
-        await logRun(u, slot, { outcome: 'sent', mode: 'on', via: h.via, to: 'owner', points: 0, message_id: h.message_id }).catch(() => {});
-        results.push({ user: u, hello: true, sent: true, via: h.via }); continue;
-      }
-    }
+    if (fresh.has(u) && await greet(u)) continue;
     // A sync in progress may hold one account a little; never past this run's budget.
     try { results.push(await watchAccount(u, { slot, waitMs: Math.max(0, budgetMs - (Date.now() - started) - 20000) })); }
     catch (e) { results.push({ user: u, error: String(e.message || e).slice(0, 160) }); }
