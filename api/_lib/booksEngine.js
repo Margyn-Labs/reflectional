@@ -1367,12 +1367,13 @@ function insights(ctx) {
   }
 
   // Possible duplicates in the last 60 days.
-  const seen = new Map();
+  const seen = new Map(), twice = new Set();   // three alike are one finding, not two with the same key (23 Dec 2026)
   for (const r of ctx.rows) {
     if (r.dt < addDays(ctx.today, -60) || !['sales', 'purchase', 'payment'].includes(r.kind) || !r.party || r.total < M / 2) continue;
     const k = r.kind + '|' + norm(r.party) + '|' + r.day + '|' + Math.round(r.total);
     const prev = seen.get(k);
-    if (prev && prev.number !== r.number) push({ key: 'dup:' + k, kind: 'duplicate', severity: 'low', impact: r.total,
+    if (prev && twice.has(k)) continue;
+    if (prev && prev.number !== r.number) twice.add(k), push({ key: 'dup:' + k, kind: 'duplicate', severity: 'low', impact: r.total,
       title: `Two ${r.kind === 'sales' ? 'invoices' : r.kind === 'purchase' ? 'purchase bills' : 'payments'} of ${inr(r.total)} to ${niceName(r.party)} on ${dayStr(r.dt)}${prev.number || r.number ? ' (' + [prev.number, r.number].filter(Boolean).join(' and ') + ')' : ''}.`,
       detail: 'Could be two genuine orders. Worth a ten-second check that it wasn\'t entered twice.', action: null, ask: `Show entries for ${r.party} on ${dayStr(r.dt)}` });
     else seen.set(k, r);

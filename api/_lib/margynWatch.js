@@ -323,7 +323,11 @@ async function saveState(userId, list, chosen, sentInfo, state) {
       sent_to: sent ? sentInfo.to : (p.sent_to || null)
     };
   });
-  if (rows.length) await insertRows('margyn_signals', rows, { onConflict: 'user_id,key', merge: true });
+  // One row per finding: the database refuses the whole batch when a key comes twice, and from 15 to 23 Dec 2026 that
+  // lost every record of what had been sent (and the figures the next update compares with) on one account.
+  const byKey = new Map();
+  for (const r of rows) { const h = byKey.get(r.key); if (!h || (r.last_sent_at === nowIso && h.last_sent_at !== nowIso)) byKey.set(r.key, r); }
+  if (byKey.size) await insertRows('margyn_signals', [...byKey.values()], { onConflict: 'user_id,key', merge: true });
   // Findings that are no longer true are marked resolved, so they can come back later as new.
   const live = new Set(list.map((x) => x.key));
   const gone = state.filter((s) => !s.key.startsWith('mute:') && !live.has(s.key) && (s.status === 'open' || s.status === 'sent'));
@@ -582,7 +586,9 @@ async function watchAccountInner(userId, opts) {
       tpl: sentInfo && sentInfo.tpl || null, name: msg.send ? (mode === 'preview' ? shortCompany(company) : (firstNameOf(profile) || shortCompany(company))) : null,
       headline: msg.send ? msg.headline : null, text: msg.send ? msg.text : null, points: sentItems.length
     }, o.now);
-    await saveState(userId, all, sentItems, sentInfo, state);
+    // The figures below must be kept even if this fails, or the next update compares with days ago.
+    try { await saveState(userId, all, sentItems, sentInfo, state); }
+    catch (e) { result.save_error = String(e.message || e).slice(0, 160); console.error('[watch] could not save the findings', result.save_error); }
     // What the next update compares against. The morning's is kept all day (the evening follows up on its
     // points); "last" moves only when something went out, so small changes add up until they're worth a line.
     if (slot === 'morning') {

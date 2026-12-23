@@ -56,6 +56,7 @@ global.fetch = async (url, opts = {}) => {
   const body = opts.body ? JSON.parse(opts.body) : null;
   if (method === 'POST') {
     const rows = Array.isArray(body) ? body : [body];
+    if (table === 'margyn_signals' && new Set(rows.map((r) => r.key)).size !== rows.length) return ok({ message: 'ON CONFLICT DO UPDATE command cannot affect row a second time' }, 500);   // as Postgres does
     if (table === 'watch_pending') for (const r of rows) { const i = (DB.watch_pending = DB.watch_pending || []).findIndex((x) => x.phone === r.phone); if (i >= 0) Object.assign(DB.watch_pending[i], r); else DB.watch_pending.push(Object.assign({}, r)); }
     else if (table === 'margyn_signals') for (const r of rows) { const i = DB.margyn_signals.findIndex((x) => x.key === r.key); if (i >= 0) Object.assign(DB.margyn_signals[i], r); else DB.margyn_signals.push(Object.assign({}, r)); }
     else (DB[table] = DB[table] || []).push(...rows.map((r) => Object.assign({ created_at: new Date().toISOString() }, r)));
@@ -315,6 +316,31 @@ const W = require('../margynWatch');
   console.log('every account');
   const all = await W.runWatchAll('morning');
   check('runs over Tally accounts', all.accounts === 1 && all.results.length === 1, all);
+
+  console.log('three alike invoices on one day (15-23 Dec 2026: every save failed after the message went)');
+  {
+    const v = DB.tally_vouchers, sig = DB.margyn_signals, day = d(4);
+    DB.tally_vouchers = v.concat([1, 2, 3, 4].map((i) => Object.assign(sale(day, 'Triple Co', 700000), { tally_guid: 'tr' + i, voucher_number: 'T' + i })));
+    DB.margyn_signals = []; DB.tally_installs[0].last_sync_at = new Date(Date.now() + 9000).toISOString();
+    const { ctx } = await require('../booksTools').contextFor(U);
+    const dups = require('../booksEngine').insights(ctx).filter((x) => x.kind === 'duplicate' && /Triple/.test(x.title));
+    check('one finding for the day, not one per copy', dups.length === 1, dups.map((x) => x.key));
+    const t1 = await W.watchAccount(U, { slot: 'morning' });
+    const kept = DB.margyn_signals.find((x) => x.key === 'snap:morning');
+    check('the update goes out AND the figures the next one compares with are kept', t1.sent && !t1.save_error && kept && JSON.parse(kept.detail).day === JSON.parse(DB.margyn_signals.find((x) => x.key === 'snap:last').detail).day, t1);
+    check('what was sent is recorded', DB.margyn_signals.some((x) => x.last_sent_at), DB.margyn_signals.map((x) => x.key));
+    DB.tally_vouchers = v; DB.margyn_signals = sig; DB.tally_installs[0].last_sync_at = new Date(Date.now() + 10000).toISOString();
+  }
+
+  console.log('a comparison names the day it is from');
+  {
+    const B = require('../watchBrief'), { ctx } = await require('../booksTools').contextFor(U);
+    const now = B.snapshot(ctx, null, new Date(), null); now.cash = 5000000; now.recv_total = 9000000;
+    const before = (n) => Object.assign({}, now, { day: new Date(Date.parse(now.day) - n * 86400000).toISOString().slice(0, 10), cash: 1000000, recv_total: 4000000 });
+    const y = B.morning(ctx, null, now, before(1), [], null, {}).text, w = B.morning(ctx, null, now, before(8), [], null, {}).text;
+    check('yesterday stays worded as it was', /up ₹40 L since yesterday morning/.test(y) && /up ₹50 L since yesterday\)/.test(y), y);
+    check('eight days ago is never called yesterday', !/yesterday/.test(w.split('*Yesterday')[0]) && /up ₹40 L since \d{1,2} [A-Z][a-z]{2} morning/.test(w) && /up ₹50 L since \d{1,2} [A-Z][a-z]{2}\)/.test(w), w);
+  }
 
   console.log('greets the owner by name even without a display name (21 Nov 2026)');
   check('no display name: the sign-up name, first word', W.firstNameOf({ preferences: {}, owner_name: 'Varad Pandey' }) === 'Varad');

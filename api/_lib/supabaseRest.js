@@ -120,7 +120,26 @@ async function restRequest(path, { method = 'GET', body, headers = {} } = {}) {
 }
 
 /** Insert one or more rows. Returns the inserted rows. */
+/**
+ * The same row twice in one save: Postgres refuses the WHOLE batch ("ON CONFLICT DO UPDATE command cannot affect row a
+ * second time"), so nothing is stored. The later copy wins, as it would if they were saved one after the other. A row
+ * with an empty key column can't clash and is kept. (23 Dec 2026: two features lost their saves to this for days.)
+ */
+function oncePerKey(rows, onConflict) {
+  if (!Array.isArray(rows) || rows.length < 2) return rows;
+  const cols = String(onConflict).split(',').map((c) => c.trim()).filter(Boolean);
+  const at = new Map(), out = [];
+  for (const r of rows) {
+    const vals = cols.map((c) => (r ? r[c] : null));
+    if (vals.some((v) => v == null)) { out.push(r); continue; }
+    const k = JSON.stringify(vals.map(String));
+    if (at.has(k)) out[at.get(k)] = r; else { at.set(k, out.length); out.push(r); }
+  }
+  return out;
+}
+
 async function insertRows(table, rows, { onConflict, merge = false } = {}) {
+  if (onConflict && merge) rows = oncePerKey(rows, onConflict);
   let path = table;
   const headers = { Prefer: 'return=representation' };
   if (onConflict) {
