@@ -727,8 +727,24 @@ function balancesBehind(ledgers, vouchers, now, convention) {
       if (l.opening_balance == null || l.closing_balance == null || !mv.has(k)) continue;
       const short = mv.get(k) - sg * (num(l.closing_balance) - num(l.opening_balance));   // what the balance lacks, in the entries' own sign
       if (Math.abs(short) <= 1) continue;
-      if (on.has(k)) gap.set(k, short); else untied++;
+      gap.set(k, short);
     }
+    // An entry deleted in Tally can sit on the same account as a new one (a cancelled payment and today's receipts, both
+    // on the bank). The other side of a deletion has no new entry on it and is out by exactly that entry: take it out of
+    // the bank's difference too, and only if what is left there is then explained. deletedInTally proves it afterwards.
+    const lost = new Map(), firm = [...gap].filter(([k]) => !on.has(k));
+    if (firm.length && firm.length <= 50) {
+      const lines = new Map(firm.map(([k]) => [k, []]));
+      for (const q of once) if (inIt(q) && !isLate(q[0])) { const m = new Map(); for (const e of Array.isArray(q[0].entries) ? q[0].entries : []) if (e && e.ledger) m.set(nameKey(e.ledger), (m.get(nameKey(e.ledger)) || 0) + num(e.amount)); for (const [k, a] of m) if (lines.has(k) && Math.abs(a - gap.get(k)) <= 1) lines.get(k).push(m); }
+      const used = new Set();
+      for (const [k] of firm) {
+        const m = lines.get(k).find((x) => !used.has(x) && [...x.keys()].every((j) => gap.has(j)) && [...x].some(([j]) => on.has(j)));
+        if (m && !lost.has(k)) { used.add(m); for (const [j, a] of m) lost.set(j, (lost.get(j) || 0) + a); }
+      }
+      for (const [k, a] of lost) { const left = gap.get(k) - a; if (Math.abs(left) > 1 && !(on.has(k) && addUpTo(on.get(k), left))) { lost.clear(); break; } }
+      for (const [k, a] of lost) { const left = gap.get(k) - a; if (Math.abs(left) <= 1) gap.delete(k); else gap.set(k, left); }
+    }
+    for (const k of [...gap.keys()]) if (!on.has(k)) { gap.delete(k); untied++; }
     for (const [k, short] of gap) if (addUpTo(on.get(k), short)) moved.set(k, short);
     // An edited entry: Tally's balances still hold its old amount, so both its sides are out by the same.
     if (late.length <= 300) for (const v of late) {

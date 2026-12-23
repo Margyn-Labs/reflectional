@@ -87,6 +87,16 @@ part('Changed or deleted in Tally', () => {
   check('an old entry deleted in Tally is still set aside', !diff(figures(d), t4).length, diff(figures(d), t4));
 });
 
+part('A deleted entry and new ones on the same bank account', () => {
+  const o = base(), gone = v('Payment', '2026-10-03', 'Loom', 'Bank', 67100), kept = v('Receipt', '2026-10-02', 'Bina', 'Bank', 4000);
+  const n = [v('Receipt', '2026-10-06', 'Asha', 'Bank', 29691), v('Receipt', '2026-10-07', 'Chand', 'Bank', 15695), v('Receipt', '2026-10-07', 'Bina', 'Bank', 47146), v('Payment', '2026-10-07', 'Rent', 'Bank', 1583)].map((q) => Object.assign(q, { synced_at: AFTER }));
+  const truth = figures(read(book(o.concat([kept], n), o.concat([kept], n)))), c = read(book(o.concat([kept]), o.concat([gone, kept], n))), h = FC.check(c);
+  check('both are told apart: every figure right', !diff(figures(c), truth).length, diff(figures(c), truth));
+  check('...and nothing held', !h.held.length, h.checks.filter((x) => x.ok === false));
+  const s = read(book(o.concat([kept], n), o.concat([gone, kept], n)));
+  check('the same once the balances catch up', !diff(figures(s), truth).length && !FC.check(s).held.length, [diff(figures(s), truth), FC.check(s).held]);
+});
+
 part('What can\'t be settled is held, not guessed', () => {
   const o = base(), n = Object.assign(v('Sales', '2026-10-07', 'Asha', 'Sales', 79650), { synced_at: AFTER }), odd = v('Sales', '2026-10-06', 'Asha', 'Rent', 12345);
   const c = read(book(o.concat([odd]), o.concat([n]))), h = FC.check(c);
