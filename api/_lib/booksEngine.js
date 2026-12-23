@@ -282,6 +282,8 @@ function prepare(book, opts) {
     future: asOf.future,
     // Did Tally's balances already stop at today? (tallyAnalytics.asOfToday's tie-out guard; books health reads it)
     asOfGuard: asOf.guard,
+    // Entries newer than Tally's balances: what each balance was brought up by, and what couldn't be settled (figureCheck.js holds it).
+    balancesBehind: asOf.behind || null,
     avgMonthlySales,
     // What counts as "worth mentioning" scales with the business: 0.5% of a month's sales, at least ₹50,000.
     material: Math.max(50000, 0.005 * avgMonthlySales)

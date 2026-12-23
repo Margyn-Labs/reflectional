@@ -126,7 +126,7 @@ function tallyChecks(ctx, { add, part, notes, an, wc, rows, fyFrom }) {
     const ls = ours ? [] : all.filter((l) => l.closing_balance != null && rolledOn(l) != null);
     if (all.length && !ls.length) throw new Error('Tally\'s own balances for ' + what + ' are not in this sync');
     const off = ls.map((l) => [l, gap(l)]).filter(([l, g]) => Math.abs(g) > slack(lines.get(k(l.name))));
-    add(key, figure, off.reduce((t, [, g]) => t + Math.abs(g), 0), 0, 1, off.length ? `${off.length} of ${ls.length} ${what}: Tally's balance isn't its opening plus the entries held` : `${ls.length} ${what}: opening plus entries is Tally's balance`, arriving ? holds.concat(figure) : holds);
+    add(key, figure, off.reduce((t, [, g]) => t + Math.abs(g), 0), 0, 1, off.length ? `${off.length} of ${ls.length} ${what}: Tally's balance isn't its opening plus the entries held` : `${ls.length} ${what}: opening plus entries is Tally's balance`, arriving || off.some(([l]) => l.unsettled) ? holds.concat(figure) : holds);
   });
   const of = (...b) => live.filter((l) => b.includes(ctx.cls(l.name)));
   const sweep = (l) => /sweep/i.test(l.name) && /deposit/i.test(l.parent || '');
@@ -177,6 +177,12 @@ function tallyChecks(ctx, { add, part, notes, an, wc, rows, fyFrom }) {
     add('sales', 'sales', p.net_sales, books, slack(rows.length), 'against the sales accounts\' own movement this year');
   });
 
+  // An account made since the balances were read has entries here and no balance yet, so its total is short by it.
+  const behind = ctx.balancesBehind;
+  if (behind && behind.new_accounts.length) for (const [figure, side] of [['receivables', /sales|credit_note/], ['payables', /purchase|debit_note/]]) {
+    const n = behind.new_accounts.filter((x) => side.test(x.side || '')).length;
+    if (n) add('new_accounts_' + figure, figure, n, 0, 0, `${n} account${n === 1 ? '' : 's'} with entries whose balance hasn't arrived yet`);
+  }
   // Tally's own Profit & Loss total arrives with every sync, as the balance of its "Profit & Loss A/c". It is worked out by
   // Tally from everything in the file, so it proves sales, costs and how Margyn sorted them in one go. Tally's figure is
   // after the change in stock and includes entries dated ahead; Margyn's is before stock and as of today, so both are added.
@@ -190,7 +196,10 @@ function tallyChecks(ctx, { add, part, notes, an, wc, rows, fyFrom }) {
     const tallys = -(sign * num(plAc.closing_balance) - (o ? sign * num(o.v) : 0)) - (movedSince(from).get(k(plAc.name)) || 0);
     const stock = live.filter(isStock).reduce((t, l) => { const x = open(l); return t + (l.closing_balance == null ? 0 : sign * num(l.closing_balance) - (x ? sign * num(x.v) : 0)); }, 0);
     let ahead = 0, byHand = 0;
-    if ((ctx.asOfGuard || {}).decision === 'backed_out') for (const v of ctx.future || []) if (v && v.is_cancelled !== true) for (const e of v.entries || []) if (e && PNL_BUCKET.has(ctx.cls(e.ledger))) ahead += num(e.amount);
+    // What was really taken off each account, not every entry dated ahead: some were never in Tally's balance.
+    for (const l of live) if (l.future_entries_backed_out && PNL_BUCKET.has(ctx.cls(l.name))) ahead += num(l.future_entries_backed_out);
+    // Entries newer than that total aren't in it.
+    if (behind) for (const [n, a] of behind.moved) if (PNL_BUCKET.has(ctx.cls(n))) ahead -= a;
     // An account the owner placed by hand on the other side of the line from Tally's group is a choice, not a mistake.
     for (const l of live) { if (!own.has(k(l.name))) continue; const here = PNL_BUCKET.has(ctx.cls(l.name)), there = P_AND_L.test(group(l)); if (here !== there) byHand += (here ? 1 : -1) * (movedSince(from).get(k(l.name)) || 0); }
     add('tally_profit', 'profit', p.net_profit_pre_stock + stock + ahead - byHand, tallys, slack(rows.length / 10), 'with the change in stock and entries dated ahead, against Tally\'s own Profit & Loss');

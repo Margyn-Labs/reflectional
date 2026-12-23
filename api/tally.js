@@ -238,7 +238,8 @@ async function handleSummary(req, res) {
     if (book && futureRows) {
       try {
         const t = asOfToday(book.ledgers, book.vouchers, Date.now(), undefined, { priorLedgers: book.priorLedgers || [] });
-        if (t.balances) { ledgers = t.ledgers.slice(0, 10000); vouchers = vouchers.filter((v) => !(ymd(v.date) > todayYmd)); aligned = true; }
+        // The same balances as every other page: an entry newer than them, or a later one they don't include, is judged with the whole books.
+        { ledgers = t.ledgers.slice(0, 10000); vouchers = vouchers.filter((v) => !(ymd(v.date) > todayYmd)); aligned = true; }
       } catch (e) { /* the usual reading below */ }
     }
     if (!aligned) try {
@@ -370,7 +371,7 @@ const _analyticsDone = new WeakMap();   // book -> { k, body }
  * (tallyData.bookKey), the promises to pay the forecast uses, the credit rate and the India date. Same key: it
  * is served as is (~1 s instead of ~15 s of sums). The books moved on since (a new sync, a placement): the last
  * answer is served at once marked `stale`, and the page asks again with fresh=1 for the new one. Tally only. */
-const ANSWER_VERSION = '2026-12-23-usual-pay';
+const ANSWER_VERSION = '2026-12-23-balances-behind';
 const istDay = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 function savedAnalyticsPath(userId, q) {
   return `analytics/${userId}/${crypto.createHash('sha1').update(String(q.company || '') + '|' + String(q.credit_rate || '')).digest('hex')}.json.gz`;

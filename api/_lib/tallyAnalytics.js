@@ -351,7 +351,7 @@ function findBalancePeriod(ledgers, vouchers) {
   try {
     const led = new Map(cand.map((c) => [nameKey(c.l.name), c.delta]));
     const inWin = rows.filter(([, dt]) => dt.getTime() >= fromMs && dt.getTime() <= toMs);
-    deleted = deletedInTally(led, inWin, sg);
+    deleted = deletedInTally(led, inWin, sg, balancesReadAt(ledgers));
     if (deleted.length) {
       const back = new Map();
       for (const v of deleted) for (const e of Array.isArray(v.entries) ? v.entries : []) if (e && e.ledger) back.set(nameKey(e.ledger), (back.get(nameKey(e.ledger)) || 0) + num(e.amount));
@@ -379,7 +379,7 @@ function findBalancePeriod(ledgers, vouchers) {
  * EVERY ledger those vouchers touched matches Tally to the rupee. If that last test fails, nothing is set aside.
  * `led`: nameKey -> closing less opening; `rows`: [voucher, date] of that company file within the period.
  */
-function deletedInTally(led, rows, sg) {
+function deletedInTally(led, rows, sg, readAt) {
   const mv = new Map(), on = new Map();   // ledger -> movement; ledger -> voucher indices
   const lines = rows.map(([v]) => { const m = new Map(); for (const e of Array.isArray(v.entries) ? v.entries : []) { if (!e || !e.ledger) continue; const k = nameKey(e.ledger); m.set(k, (m.get(k) || 0) + num(e.amount)); } return m; });
   lines.forEach((m, i) => { for (const [k, a] of m) { mv.set(k, (mv.get(k) || 0) + a); if (led.has(k)) { if (!on.has(k)) on.set(k, []); on.get(k).push(i); } } });
@@ -402,7 +402,8 @@ function deletedInTally(led, rows, sg) {
     let pick = -1;
     for (const [k, g] of gap) {
       for (const i of on.get(k) || []) {
-        if (gone.has(i)) continue;
+        // Tally still had it when it was read, after the balances were: a new entry, not a deleted one.
+        if (gone.has(i) || (readAt != null && Date.parse(rows[i][0].synced_at || '') >= readAt)) continue;
         const m = lines[i];
         if (Math.abs(g + sg * m.get(k)) > 1) continue;                       // this ledger is out by exactly this line
         let fits = true, legs = 0;
@@ -488,6 +489,11 @@ function alignToToday(ledgers, vouchers, now, known) {
     try { const g = invoiceGaps(vouchers, today); incomplete = !!(g && g.short_months.some((k) => k > dayIso(bp.to).slice(0, 7))); } catch (e) { incomplete = false; }
   }
   let heldCash = 0;
+  if (beyond.size) {
+    // Only the later entries each balance really includes come off it.
+    const within = (v, lo, hi) => { const d = v && parseDate(v.date); return !!d && d.getTime() >= lo && d.getTime() <= hi; };
+    for (const [k, y] of laterEntriesIn(ledgers, past.filter((v) => within(v, bp.from, bp.to)), future.filter((v) => within(v, bp.from, bp.to)), sg)) beyond.set(k, y);
+  }
   const adj = (ledgers || []).map((l) => {
     if (!l || !l.name) return l;
     const k = nameKey(l.name);
@@ -607,17 +613,25 @@ function renamedInTally(ledgers, vouchers, bp, priorLedgers) {
  * today from the entries instead and `balances` says which period Tally used.
  */
 function asOfToday(ledgers, vouchers, now, convention, opts) {
+  // Entries that reached Margyn after Tally's balances were read: the balances are brought up to them before anything
+  // else is judged from the two together (balancesBehind).
+  let behind = null;
+  try { behind = balancesBehind(ledgers, vouchers, now, convention); } catch (e) { behind = null; }
+  if (behind) ledgers = behind.ledgers;
   // Entries Tally's own balances prove deleted are set aside first, for this year's file and older ones.
-  let bp0 = balancePeriod(ledgers, vouchers);
+  // Where the balances stop was settled with the new entries in view: it isn't guessed again from the corrected ones.
+  const period = () => { const b = balancePeriod(ledgers, vouchers); return b && behind ? Object.assign({}, b, { to: Number.isFinite(behind.end) ? behind.end : Math.max(b.to, behind.last) }) : b; };
+  let bp0 = period();
   // Ledgers renamed in Tally after their entries were read: the entries move to the new name when Tally's balances prove it.
   const ren = renamedInTally(ledgers, vouchers, bp0, opts && opts.priorLedgers);
-  if (ren.renamed.length) { vouchers = ren.vouchers; bp0 = balancePeriod(ledgers, vouchers); }
+  if (ren.renamed.length) { vouchers = ren.vouchers; bp0 = period(); }
   const gone = [].concat((bp0 && bp0.deleted) || [], deletedInPriorFiles(opts && opts.priorLedgers, vouchers, (bp0 && bp0.sign) || (convention === 'opposite' ? 'opposite' : 'same')));
   const setAside = gone.map((v) => asSetAside(v));
   if (gone.length) { const drop = new Set(gone); vouchers = (vouchers || []).filter((v) => !drop.has(v)); }
-  const done = (r) => Object.assign(r, { set_aside: setAside, renamed: ren.renamed });
+  const done = (r) => Object.assign(r, { set_aside: setAside, renamed: ren.renamed, behind: behind && behind.any ? { entries: behind.entries, moved: behind.moved, unsettled: behind.unsettled, new_accounts: behind.new_accounts } : null });
   const aligned = alignToToday(ledgers, vouchers, now, bp0);
-  if (aligned) return done(aligned);
+  const stopsToday = behind && behind.end === todayIstMs(now);
+  if (aligned) { if (stopsToday && !aligned.balances.rolled_forward) aligned.guard.decision = 'kept'; return done(aligned); }
   const dir = convention === 'opposite' ? 1 : -1;
   const today = todayIstMs(now);
   const past = [], future = [];
@@ -628,7 +642,7 @@ function asOfToday(ledgers, vouchers, now, convention, opts) {
   if (!future.length) return done({ ledgers: ledgers || [], vouchers: vouchers || [], future, guard: { decision: 'not_needed', checked: 0, ledgers: [] } });
   const move = new Map();
   for (const v of future) {
-    if (v.is_cancelled === true) continue;
+    if (v.is_cancelled === true || isNonAccounting(v.voucher_base || v.voucher_type)) continue;   // an order dated ahead never was in a balance
     for (const e of Array.isArray(v.entries) ? v.entries : []) {
       if (!e || !e.ledger) continue;
       const k = nameKey(e.ledger);
@@ -636,14 +650,139 @@ function asOfToday(ledgers, vouchers, now, convention, opts) {
     }
   }
   const guard = tieOutGuard(ledgers, past, move, convention);
+  if (behind && (stopsToday || behind.end === Infinity)) guard.decision = stopsToday ? 'kept' : 'backed_out';
   const forced = opts && (opts.decision === 'kept' || opts.decision === 'backed_out') ? opts.decision : null;
   if (forced) { guard.decision = forced; guard.forced = true; }
   if (guard.decision === 'kept') return done({ ledgers: ledgers || [], vouchers: past, future, guard });
+  const inIt = forced ? new Map() : laterEntriesIn(ledgers, past, future, -dir);
   const adj = (ledgers || []).map((l) => {
-    const m = l && l.closing_balance != null ? move.get(nameKey(l.name)) : null;
+    const m = l && l.closing_balance != null ? (inIt.has(nameKey(l.name)) ? inIt.get(nameKey(l.name)) : move.get(nameKey(l.name))) : null;
     return m ? Object.assign({}, l, { closing_balance: Math.round((num(l.closing_balance) + dir * m) * 100) / 100, future_entries_backed_out: Math.round(m * 100) / 100 }) : l;
   });
   return done({ ledgers: adj, vouchers: past, future, guard });
+}
+
+/** When Tally's balances were read (ms), or null when the rows don't say. */
+function balancesReadAt(ledgers) {
+  let at = null;
+  for (const l of ledgers || []) { if (!l || l.history_only || !l.synced_at) continue; const t = Date.parse(l.synced_at); if (Number.isFinite(t) && (at == null || t > at)) at = t; }
+  return at;
+}
+
+/** Do some of these amounts (newest first) add up to `target`? The newest few in a row, or any one, two or three. The amounts, or null. */
+function addUpTo(amounts, target) {
+  const a = amounts.slice(0, 14), hit = (t) => Math.abs(t - target) <= 1;
+  let run = 0;
+  for (let i = 0; i < amounts.length && i < 400; i++) { run += amounts[i]; if (hit(run)) return amounts.slice(0, i + 1); }
+  for (let i = 0; i < a.length; i++) {
+    if (hit(a[i])) return [a[i]];
+    for (let j = i + 1; j < a.length; j++) {
+      if (hit(a[i] + a[j])) return [a[i], a[j]];
+      for (let q = j + 1; q < a.length; q++) if (hit(a[i] + a[j] + a[q])) return [a[i], a[j], a[q]];
+    }
+  }
+  return null;
+}
+
+/**
+ * Entries that arrived after the balances were read (23 Dec 2026).
+ *
+ * Each sync reads Tally's balances first and its entries a moment later, so an entry typed in between reaches Margyn
+ * before the balances that include it, until the next sync. An invoice dated tomorrow was then taken off a balance that
+ * never held it, and a customer read ₹79,650 low. One dated today left the balance behind the entries, and could be
+ * mistaken for an entry deleted in Tally.
+ *
+ * Account by account: where opening + entries differs from Tally's balance by exactly entries stored since the balances
+ * were (or by an edit to one, the same amount on both its sides), the balance is brought up to them. A difference those
+ * entries touch but don't explain is left as Tally gave it and named in `unsettled`, and figureCheck.js holds the figure.
+ * An account with no such entry is never changed. `end` is where the balances stop. Returns null when
+ * the rows don't say when they were read, or nothing is newer.
+ */
+function balancesBehind(ledgers, vouchers, now, convention) {
+  const readAt = balancesReadAt(ledgers);
+  if (readAt == null) return null;
+  const isLate = (v) => Date.parse(v.synced_at || '') >= readAt;
+  if (!(vouchers || []).some((v) => v && isLate(v))) return null;
+  const bp = balancePeriod(ledgers, vouchers), sg = bp ? (bp.sign === 'same' ? 1 : -1) : convention === 'opposite' ? -1 : 1;
+  const today = todayIstMs(now), once = countedOnce(vouchers);
+  // Tally's balances may stop at today (tieOutGuard): then no later entry belongs in them, however new.
+  const ahead = new Map();
+  for (const [v, dt] of once) if (dt.getTime() > today) for (const e of v.entries || []) if (e && e.ledger) ahead.set(nameKey(e.ledger), (ahead.get(nameKey(e.ledger)) || 0) + num(e.amount));
+  const toToday = ahead.size > 0 && tieOutGuard(ledgers, once.filter(([, dt]) => dt.getTime() <= today).map(([v]) => v), ahead, convention).decision === 'kept';
+  const known = new Set((ledgers || []).filter((l) => l && l.name && !l.history_only).map((l) => nameKey(l.name)));
+  // Tally numbers entries in the order they were made; the newest are the likeliest to have missed the balances.
+  const order = (v) => { const m = /-([0-9a-f]{8})$/i.exec(String(v.tally_guid || '')); return m ? parseInt(m[1], 16) : 0; };
+  const newest = once.filter(([v]) => isLate(v)).sort(([a], [b]) => order(b) - order(a) || String(b.synced_at).localeCompare(String(a.synced_at)) || String(b.date).localeCompare(String(a.date)));
+  /** Read the balances as holding everything dated from lo to hi: what each lacks, and whether the new entries explain it. */
+  const settle = (lo, hi) => {
+    const inIt = ([, dt]) => dt.getTime() >= lo && dt.getTime() <= hi, mv = new Map(), on = new Map(), gap = new Map(), moved = new Map(), unsettled = [];
+    for (const [v] of once.filter(inIt)) for (const e of Array.isArray(v.entries) ? v.entries : []) if (e && e.ledger) { const k = nameKey(e.ledger); mv.set(k, (mv.get(k) || 0) + num(e.amount)); }
+    const late = newest.filter(inIt).map(([v]) => v);
+    for (const v of late) { const m = new Map(); for (const e of Array.isArray(v.entries) ? v.entries : []) if (e && e.ledger) m.set(nameKey(e.ledger), (m.get(nameKey(e.ledger)) || 0) + num(e.amount)); for (const [k, a] of m) { if (!on.has(k)) on.set(k, []); on.get(k).push(a); } }
+    const seen = new Set(); let untied = 0;
+    for (const l of ledgers) {
+      const k = l && l.name && !l.history_only ? nameKey(l.name) : null;
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      if (l.opening_balance == null || l.closing_balance == null || !mv.has(k)) continue;
+      const short = mv.get(k) - sg * (num(l.closing_balance) - num(l.opening_balance));   // what the balance lacks, in the entries' own sign
+      if (Math.abs(short) <= 1) continue;
+      if (on.has(k)) gap.set(k, short); else untied++;
+    }
+    for (const [k, short] of gap) if (addUpTo(on.get(k), short)) moved.set(k, short);
+    // An edited entry: Tally's balances still hold its old amount, so both its sides are out by the same.
+    if (late.length <= 300) for (const v of late) {
+      const ks = [...new Set((v.entries || []).filter((e) => e && e.ledger).map((e) => nameKey(e.ledger)))].filter((k) => gap.has(k) && !moved.has(k));
+      if (ks.length >= 2 && Math.abs(ks.reduce((t, k) => t + gap.get(k), 0)) <= 1) for (const k of ks) moved.set(k, gap.get(k));
+    }
+    for (const l of ledgers) if (l && l.name && !l.history_only && gap.has(nameKey(l.name)) && !moved.has(nameKey(l.name))) unsettled.push(l.name);
+    return { late, moved, unsettled, untied: untied + unsettled.length };
+  };
+  // Where do the balances stop? A few new entries can make them look as if they stop at last month's end, or before the
+  // entries dated ahead. Each reading is tried; the one that leaves the fewest accounts unexplained, then needs the
+  // fewest brought up, is kept, and the usual reading when they are equal.
+  const lo = bp ? bp.from : -Infinity, usual = toToday ? today : bp ? bp.to : Infinity;
+  let best = null, end = usual;
+  // This month's entries are all new, after older ones that aren't: the balances were read before them, not stopped at month end.
+  const after = bp && bp.to < today && today - bp.to <= 45 * 86400000 ? once.filter(([, dt]) => dt.getTime() > bp.to) : [];
+  const opened = after.length > 0 && after.every(([v]) => isLate(v)) && once.some(([v]) => !isLate(v));
+  for (const hi of opened ? [today, Infinity, usual] : [usual, Infinity, today]) {
+    const s = settle(lo, hi);
+    if (opened && best && hi === usual && s.untied >= best.untied) continue;
+    if (!best || s.untied < best.untied || (s.untied === best.untied && s.moved.size < best.moved.size)) { best = s; end = hi; }
+  }
+  const { late, moved, unsettled } = best;
+  // An account made after the balances were read isn't in the list at all yet.
+  const fresh = [];
+  if (late.length <= 300) for (const v of late) { const k = nameKey(v.party_name); if (k && !known.has(k) && !fresh.some((x) => nameKey(x.name) === k)) fresh.push({ name: v.party_name, side: tradeKind(v.voucher_base || v.voucher_type) }); }
+  const bad = new Set(unsettled.map(nameKey));
+  return {
+    ledgers: !moved.size && !bad.size ? ledgers : ledgers.map((l) => { const k = l && l.name && !l.history_only ? nameKey(l.name) : null;
+      return k && moved.has(k) && l.closing_balance != null ? Object.assign({}, l, { closing_balance: r2(num(l.closing_balance) + sg * moved.get(k)), brought_up_by: r2(moved.get(k)) }) : k && bad.has(k) ? Object.assign({}, l, { unsettled: true }) : l; }),
+    moved, unsettled, new_accounts: fresh, end, last: once.reduce((t, [, dt]) => Math.max(t, Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)), 0), any: !!(moved.size || unsettled.length || fresh.length),
+    entries: late.filter((v) => (v.entries || []).some((e) => e && e.ledger && moved.has(nameKey(e.ledger)))).length
+  };
+}
+
+/**
+ * Which of the later-dated entries does each balance really include? Map(account -> amount to take off), only for
+ * accounts where it isn't all of them: opening + entries to today is already the balance (none), or some later entry is
+ * missing from it (deleted in Tally and still held here). Accounts it can't tell for are left out: all of them come off.
+ */
+function laterEntriesIn(ledgers, past, future, sg) {
+  const lines = new Map(), mv = new Map(), out = new Map();
+  for (const [v] of countedOnce(future)) for (const e of v.entries || []) if (e && e.ledger) { const k = nameKey(e.ledger); if (!lines.has(k)) lines.set(k, []); lines.get(k).push(num(e.amount)); }
+  if (!lines.size) return out;
+  for (const [v] of countedOnce(past)) for (const e of v.entries || []) if (e && e.ledger) { const k = nameKey(e.ledger); if (lines.has(k)) mv.set(k, (mv.get(k) || 0) + num(e.amount)); }
+  for (const l of ledgers || []) {
+    const k = l && l.name && !l.history_only ? nameKey(l.name) : null;
+    if (!k || !lines.has(k) || l.opening_balance == null || l.closing_balance == null) continue;
+    const all = lines.get(k).reduce((t, a) => t + a, 0), has = sg * (num(l.closing_balance) - num(l.opening_balance)) - (mv.get(k) || 0);
+    if (Math.abs(all - has) <= 1) continue;
+    if (Math.abs(has) <= 1) out.set(k, 0);
+    else if (addUpTo(lines.get(k), all - has)) out.set(k, has);
+  }
+  return out;
 }
 
 /* Cash, bank, overdraft and loan ledgers: the ones whose balances the later entries (EMIs) move. */
