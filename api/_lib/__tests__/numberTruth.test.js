@@ -35,7 +35,7 @@ const buy = (b, d, who, amt) => b.v('Purchase', d, who, [[who, amt, 1], ['Purch'
 part('GST: charged and claimed, not moved', () => {
   const b = biz();
   b.v('Sales', '2026-08-10', 'Asha', [['Asha', -1180000, 1], ['Sales', 1000000], ['Output CGST', 180000]]);
-  b.v('Purchase', '2026-08-12', 'Mill', [['Mill', 590000, 1], ['Purch', -500000], ['Input CGST', -90000]]);
+  b.v('Purchase', '2026-08-12', 'Mill', [['Mill', 750000, 1], ['Purch', -500000], ['Input CGST', -90000]]);
   b.v('Journal', '2026-08-31', null, [['Output CGST', -180000], ['Input CGST', 90000], ['GST PAID', 90000]]);   // month-end set-off
   b.v('Payment', '2026-09-20', null, [['GST PAID', -90000], ['Bank', 90000]]);
   const c = b.ctx(), g = (c.analytics.gst_estimate || []).find((x) => x.month === '2026-08');
@@ -94,11 +94,19 @@ part('Week by week: the same totals as the other pages', () => {
   check('and an earlier week is what was owed then', wk.payables === n * 50000 && wk.receivables === n * 100000, [wk, n]);
 });
 
+part('"Late" says what it is counted from', () => {
+  const b = biz(); sale(b, '2026-09-01', 'Asha', 100000); sale(b, '2026-09-01', 'Bina', 200000);
+  const bill = (p, r, due, a) => ({ direction: 'receivable', party_name: p, bill_ref: r, bill_date: '2026-09-01', due_date: due, closing_balance: -a });
+  const c = b.ctx({ bills: [bill('Asha', 'A1', '2026-09-01', 100000), bill('Bina', 'B1', '2026-10-31', 200000)] }), o = E.moneyOwed(c, { direction: 'receivable' });
+  check('one bill of two has no credit period: said, with its amount', /^1 of 2 open bills \(₹1 L\) have no credit period/.test(o.how_late_is_counted || ''), o.how_late_is_counted);
+  check('and only that one is late', o.overdue.startsWith('₹1 L '), o.overdue);
+});
+
 part('Borrowing', () => {
-  const b = biz({ Bank: -1000000, 'Term Loan': 500000, 'Friend Loan': -5900 });
-  b.v('Payment', '2026-08-05', null, [['Interest on Loan', -20000], ['Interest on TDS', -273], ['Bank', 20273]]);
+  const b = biz({ Bank: -1000000, 'Term Loan': 500000, 'Friend Loan': -7500 });
+  b.v('Payment', '2026-08-05', null, [['Interest on Loan', -20000], ['Interest on TDS', -300], ['Bank', 20300]]);
   const x = E.cashAndDebt(b.ctx());
-  check('an account that owes the business isn\'t shown as "-₹5,900 owed"', x.total_borrowed === E.inr(500000) && !x.loans_and_overdraft.some((l) => /^-/.test(l.owed)), x.loans_and_overdraft);
+  check('an account that owes the business isn\'t shown as "-₹7,500 owed"', x.total_borrowed === E.inr(500000) && !x.loans_and_overdraft.some((l) => /^-/.test(l.owed)), x.loans_and_overdraft);
   check('interest on late TDS is a tax cost, not loan interest', x.interest_paid_this_fy === E.inr(20000), x.interest_paid_this_fy);
   const o = biz({ Bank: -1000000 }); GROUPS['Metro OD A/c'] = 'Bank Accounts';
   o.v('Payment', '2026-08-05', 'Mill', [['Mill', -400000, 1], ['Metro OD A/c', 400000]]);
@@ -107,8 +115,8 @@ part('Borrowing', () => {
 });
 
 part('An entry deleted in Tally: which of three alike', () => {
-  const led = new Map([['bank', 1000000 * 2], ['mill', -1000000 * 2]]);
-  const row = (date, at) => [{ date, voucher_type: 'Payment', synced_at: at, entries: [{ ledger: 'Mill', amount: -1000000 }, { ledger: 'Bank', amount: 1000000 }] }, new Date(date + 'T00:00:00Z')];
+  const led = new Map([['bank', 800000 * 2], ['mill', -800000 * 2]]);
+  const row = (date, at) => [{ date, voucher_type: 'Payment', synced_at: at, entries: [{ ledger: 'Mill', amount: -800000 }, { ledger: 'Bank', amount: 800000 }] }, new Date(date + 'T00:00:00Z')];
   const rows = [row('2026-04-29', '2026-10-07T03:01:00Z'), row('2026-09-18', '2026-10-07T03:04:00Z'), row('2026-09-18', '2026-10-07T03:04:00Z')];
   const gone = A.deletedInTally(led, rows, 1);
   check('the one entered twice goes, not an old payment read minutes earlier', gone.length === 1 && gone[0].date === '2026-09-18', gone.map((x) => x.date));
@@ -117,12 +125,12 @@ part('An entry deleted in Tally: which of three alike', () => {
 part('Kits: cost from the manufacturing entry', () => {
   const b = biz(), it = (item, qty, amt) => ({ item, qty, unit: 'nos', amount: amt, abs_amount: Math.abs(amt) });
   b.v('Purchase', '2026-08-01', 'Mill', [['Mill', 10000, 1], ['Purch', -10000]], { items: [it('Swab', 100, -10000)] });
-  b.v('MANUFACTURING JOURNAL', '2026-08-02', null, [], { voucher_base: 'Stock Journal', items: [it('Care Kit', 10, -5000), it('Swab', 50, 5000)] });
-  b.v('Sales', '2026-08-10', 'Asha', [['Asha', -6000, 1], ['Sales', 6000]], { items: [it('Care Kit', 10, 6000)] });
-  const c = b.ctx(), k = c.unitCost('Care Kit'), row = E.products(c, {}).items.find((x) => x.item === 'Care Kit');
+  b.v('MANUFACTURING JOURNAL', '2026-08-02', null, [], { voucher_base: 'Stock Journal', items: [it('First Aid Kit', 10, -5000), it('Swab', 50, 5000)] });
+  b.v('Sales', '2026-08-10', 'Asha', [['Asha', -6000, 1], ['Sales', 6000]], { items: [it('First Aid Kit', 10, 6000)] });
+  const c = b.ctx(), k = c.unitCost('First Aid Kit'), row = E.products(c, {}).items.find((x) => x.item === 'First Aid Kit');
   check('a kit costs its parts (₹500 each) when Tally files the entry as a Stock Journal', k.cost === 500 && k.basis === 'assembly', k);
   check('so its margin is known: ₹1,000 on ₹6,000', row && row.margin === E.inr(1000), row);
-  check('and the Margin page agrees', (c.analytics.items || []).some((x) => x.item === 'Care Kit' && near(x.avg_cost != null ? x.avg_cost : x.unit_cost, 500)), (c.analytics.items || []).find((x) => x.item === 'Care Kit'));
+  check('and the Margin page agrees', (c.analytics.items || []).some((x) => x.item === 'First Aid Kit' && near(x.avg_cost != null ? x.avg_cost : x.unit_cost, 500)), (c.analytics.items || []).find((x) => x.item === 'First Aid Kit'));
 });
 
 /* A steady business: ₹3 L sold every Monday and paid 28 days on; ₹2 L bought every Tuesday, ₹2 L paid every Friday. */
@@ -161,7 +169,7 @@ part('Forecast', () => {
   { const f = CF.build(steady({ tds: 1, salary: 1 }).ctx()), r = f.drivers.recurring.map((x) => [x.ledger, x.amount]);
     check('monthly TDS and salaries paid through a payable account are in the forecast', r.some((x) => x[0] === 'TDS Payable' && x[1] === 50000) && r.some((x) => x[0] === 'Salary Payable' && x[1] === 80000), r); }
   { const b = steady({ gst: 0 });
-    for (const m of ['05', '06', '07', '08', '09']) { b.v('Sales', `2026-${m}-11`, 'Bina', [['Bina', -590000, 1], ['Sales', 500000], ['Output CGST', 90000]]); b.v('Receipt', `2026-${m}-12`, 'Bina', [['Bina', 590000, 1], ['Bank', -590000]]);
+    for (const m of ['05', '06', '07', '08', '09']) { b.v('Sales', `2026-${m}-11`, 'Bina', [['Bina', -750000, 1], ['Sales', 500000], ['Output CGST', 90000]]); b.v('Receipt', `2026-${m}-12`, 'Bina', [['Bina', 750000, 1], ['Bank', -750000]]);
       if (m !== '05') { b.v('Journal', `2026-${m}-01`, null, [['Output CGST', -90000], ['GST PAID', 90000]]); b.v('Payment', `2026-${m}-20`, null, [['GST PAID', -90000], ['Bank', 90000]]); } }
     const f = CF.build(b.ctx()), g = f.drivers.gst_next;
     check('GST of ₹90,000 a month, paid through a Provisions account, is in the forecast', g && near(g.amount, 90000, 100) && !g.paid_from_elsewhere && P(f, 'gst') <= -180000, [g, f.parts.gst]); }
@@ -217,11 +225,11 @@ const fs = require('fs'), path = require('path'), vm = require('vm'), appJs = (f
 const POS = { receivables: { coverage: { tally: { basis: 'bills_tied_to_ledgers' } }, groups: [{ primary: 'tally', by: { tally: { rows: [{ amount: 300, days: -10 }, { amount: 200, days: 5 }] } } }] },
   payables: { coverage: { tally: { basis: 'supplier_ledgers' } }, groups: [{ primary: 'tally', by: { tally: { rows: [{ amount: 9000, days: -3 }] } } }] } };
 const RAW = { receivable_total: 43000, payable_total: 25, overdue_total: 43025, receivable_over_90: 40000, payable_due_30d: 25 };
-async function reading(canLoad) {
+async function reading(canLoad, pos) {
   const saved = [], g = vm.createContext({ console: { error() {}, log() {} }, Math, Number, isFinite, Date, JSON, Object, Array, String, Promise, daysFromToday: () => 0, mgMarCompany: '', receivables: [], payables: [], SAVED: saved,
     zohoConnected: false, zohoVitals: null, odooConnected: false, odooStatus: null, currentUser: { id: 'u' }, mgPos: null, mgMar: { books_source: 'tally', pnl: [], gst_estimate: [] }, snapshots: [],
     tallyData: { connected: true, bills: RAW, vouchers: { sales_30d: 1000 }, ledgers: { items: [] } }, logLedgerEvent: async () => {} });
-  g.mgLoadPosition = async () => { if (canLoad) g.mgPos = POS; };
+  g.mgLoadPosition = async () => { if (canLoad) g.mgPos = pos || POS; };
   vm.runInContext(appJs('15-scoring.js') + '\n;saveSnapshot = async (x) => { SAVED.push(x); }; this.__go = resolveAndSaveSnapshot;', g);
   await g.__go();
   return saved;
@@ -232,6 +240,8 @@ async function reading(canLoad) {
   check('a Pulse reading waits for the list of who owes what (₹500 and ₹9,000), not Tally\'s raw bills', a.length === 1 && a[0].recvTotal === 500 && a[0].paySoon === 9000, a);
   const b = await reading(false).catch((e) => [{ err: e.message }]);
   check('and if that list can\'t load, no wrong reading is saved', b.length === 0, b);
+  const raw = await reading(true, { receivables: { coverage: { tally: { basis: 'bills_not_checked' } }, groups: [] }, payables: { coverage: {}, groups: [] } }).catch((e) => [{ err: e.message }]);
+  check('nor when the list could only be read from Tally\'s raw bills', raw.length === 0, raw);
   let o = {}; try { const g = vm.createContext({ Number, mgPos: POS }); const src = appJs('11-connectors.js'), at = src.indexOf('function tallyOwedNow'); vm.runInContext(src.slice(at, src.indexOf('function renderTallyTab')) + ';this.f = tallyOwedNow;', g); o = g.f(RAW); } catch (e) { o = { err: e.message }; }
   check('the Tally tab shows those same totals', o.recv === 500 && o.pay === 9000 && o.overdue === 9300, o);
 console.log(`\n${pass} passed, ${fail} failed`);

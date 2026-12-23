@@ -92,7 +92,7 @@ part('Payments out, short payments, cut text, stopped books', () => {
   const sp = E.insights(s.ctx).filter((x) => x.kind === 'short_paid').map((x) => x.title).join();
   check('two receipts on one day are added up (₹10 L)', /Birch paid ₹10 L/.test(sp), sp);
   let bad = 0; for (let c = 100000; c < 9000000; c += 70000) { const p = MW.updateParams({ text: `Good morning.\n\n*Where you stand*\nBank and cash ${E.inr(c)}, up ₹2.1 L since yesterday morning. Overdraft and loans ${E.inr(c * 13)}.\nCustomers owe you ${E.inr(c * 7.3)}; ${E.inr(c * 3.1)} of it is more than a month late (down ${E.inr(c / 3)} since yesterday).` }, { company: 'X', firstName: 'A', slot: 'morning', now: AT(D, '07:30') })[2]; if (/₹[\d.,]+…$/.test(p)) bad++; }
-  check('shortened text never cuts "₹13.8 L" to "₹13.8"', bad === 0, bad);
+  check('shortened text never cuts "₹24.6 L" to "₹24.6"', bad === 0, bad);
   const stop = hist.filter((v) => v.date < '2026-11-01').concat([1, 2, 3, 4, 5].map((i) => sale('2026-11-0' + i, 'Alder', 600000)));
   const b = book(stop), at = AT('2026-12-02', '07:30'), ctx = E.prepare(Object.assign(b, { lastSync: '2026-11-05T12:00:00Z' }), { now: at });
   check('books that stop on 5 November: November isn\'t called a bad month', !E.insights(ctx).some((x) => x.kind === 'sales_trend' && /Nov/.test(x.title)), E.insights(ctx).filter((x) => x.kind === 'sales_trend').map((x) => x.title));

@@ -609,7 +609,11 @@ async function resolveAndSaveSnapshot(){
   const onTally = typeof tallyData !== 'undefined' && !!(tallyData && tallyData.connected);
   if(typeof mgLoadPosition === 'function' && !mgPos && (onTally || (typeof zohoConnected !== 'undefined' && zohoConnected) || (typeof odooConnected !== 'undefined' && odooConnected))){
     try { await mgLoadPosition(); } catch(e){}
-    if(onTally && !mgPos) return false;   // no list, no new reading: the last one stands until it loads
+  }
+  if(onTally && typeof mgLoadPosition === 'function'){
+    // no list, or one the books couldn't be read for: no new reading, the last one stands
+    const unchecked = side => ((((mgPos || {})[side] || {}).coverage || {}).tally || {}).basis === 'bills_not_checked';
+    if(!mgPos || unchecked('receivables') || unchecked('payables')) return false;
   }
 
   const { inputs, provenance, conflicts, hasConnectorInput } = resolveSnapshotInputs();

@@ -731,6 +731,14 @@ function dailyBilled90(ctx) {
   return b > 0 ? b / 90 : dailySales90(ctx);
 }
 
+/** Open customer bills Tally holds no credit period for: due the day they were made. null when there are none. */
+function noCreditPeriod(ctx, match) {
+  const day = (d) => { const t = A.parseDate(d); return t ? t.getTime() : null; };
+  const all = (ctx.bills || []).filter((b) => b.direction === 'receivable' && !b.advance && Math.abs(num(b.closing_balance)) >= 1 && (!match || match(b.party_name)));
+  const none = all.filter((b) => !b.due_date || (day(b.bill_date) !== null && day(b.bill_date) === day(b.due_date)));
+  return none.length ? { count: none.length, of: all.length, amount: none.reduce((t, b) => t + Math.abs(num(b.closing_balance)), 0) } : null;
+}
+
 function moneyOwed(ctx, args) {
   const a = args || {};
   const dir = /pay|owe them|vendor|supplier/i.test(a.direction || '') ? 'payable' : 'receivable';
@@ -753,6 +761,10 @@ function moneyOwed(ctx, args) {
     largest: parties.slice(0, top).map((g) => ({ [dir === 'payable' ? 'vendor' : 'customer']: g.party, owed: inr(g.total), overdue: inr(g.overdue), oldest_bill_days_late: g.oldest, bills: g.bills })),
     most_overdue: parties.filter((g) => g.overdue > 0).sort((x, y) => y.overdue - x.overdue).slice(0, 5).map((g) => ({ name: g.party, overdue: inr(g.overdue), oldest_days_late: g.oldest }))
   };
+  if (dir === 'receivable' && isTallyBook(ctx)) {
+    const n = noCreditPeriod(ctx, a.party ? matcher(a.party) : null);
+    if (n) out.how_late_is_counted = `${n.count} of ${n.of} open bills (${inr(n.amount)}) have no credit period in Tally, so they count as late from the bill date. With a credit period set on the customer in Tally, only bills past it would be late.`;
+  }
   if (nonTrade.length) {
     const L = require('./cashFlowModel').NON_TRADE_LABEL, by = new Map();
     for (const b of nonTrade) by.set(b.kind, (by.get(b.kind) || 0) + b.amount);
@@ -1659,6 +1671,7 @@ function buildInsights(book, analytics, opts) {
 }
 
 module.exports = {
+  noCreditPeriod,
   inr, pctStr, dayStr, resolvePeriod, PERIODS, MEASURES, GROUPS,
   prepare, summary, breakdown, findEntries, moneyOwed, partyProfile, products, cashAndDebt, ledgerTie, isBorrowing, insights, attention, openingRead,
   buildInsights, kitsTable, branchTable, concentration, quietCustomers, matcher, branchOf, kindOf, niceName,

@@ -176,7 +176,7 @@ function positionHistory(ctx) {
     }
   } else {
     // Party by party: an advance you gave one supplier doesn't make you owe the others less. Netting them showed
-    // suppliers owed ₹40 L less here than on every other page (23 Dec 2026).
+    // suppliers owed less here than on every other page (23 Dec 2026).
     for (const [k, x] of partyBalancesToday(ctx)) { if (x.balance == null) continue; const v = x.bucket === 'debtor' ? x.balance : -x.balance; owedBy.set(k, { debtor: x.bucket === 'debtor', v }); if (v > 0) { if (x.bucket === 'debtor') recvToday += v; else payToday += v; } }
   }
   const recvMove = new Map(), payMove = new Map(), salesDay = new Map();
@@ -735,7 +735,7 @@ function forecast(ctx, o) {
   const supMethod = o.supplierMethod === 'bills' && billsOk ? 'bills' : o.supplierMethod === 'pace' || !billsOk ? 'pace' : 'bills';
   const sf = o.supplierFactor || 1;
   // Nobody pays suppliers more than they are owed: the total by any day stops at what is open now plus what will be
-  // bought by then. A few heavy weeks of clearing old dues, carried on for 13 weeks, had paid out over ₹1 Cr more
+  // bought by then. A few heavy weeks of clearing old dues, carried on for 13 weeks, had paid out far more
   // than could ever be owed (23 Dec 2026). What will be bought = everything credited to suppliers, on any
   // entry. One week's payments of slack: some are paid a little ahead.
   const credByMs = new Map();

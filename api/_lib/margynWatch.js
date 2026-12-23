@@ -208,7 +208,7 @@ function templateParams(items, { company, firstName }) {
   return [String(firstName || shortCompany(company)).slice(0, 60), points.slice(0, 900)];
 }
 /** Template parameters from a message's one-line headline (no new lines allowed in parameters). */
-/** A cut must not leave an amount without its unit ("₹13.8…" for ₹13.8 L): drop the amount it fell on. */
+/** A cut must not leave an amount without its unit ("₹24.6…" for ₹24.6 L): drop the amount it fell on. */
 const whole = (t) => t.replace(/[\s,;:(]*-?₹[\d.,]*$/, '');
 function headlineParams(headline, { company, firstName }, max) {
   const h = String(headline || '').replace(/\s+/g, ' ').trim(), n = max || 300;

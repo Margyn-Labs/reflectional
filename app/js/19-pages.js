@@ -169,6 +169,7 @@ function mgPosNote(dir){
     if(t.added && t.added.parties) parts.push(fmtINR(t.added.amount) + ' owed by ' + t.added.parties + ' customer' + (t.added.parties === 1 ? '' : 's') + ' isn’t split into bills in Tally, so it is shown from their entries');
     bits.push('Each customer’s total follows their ledger balance in Tally: ' + parts.join('; '));
   }
+  if(dir === 'recv' && tc && tc.no_credit_period) bits.push(tc.no_credit_period.count.toLocaleString('en-IN') + ' of ' + tc.no_credit_period.of.toLocaleString('en-IN') + ' open bills have no credit period in Tally, so they count as late from the bill date');
   if(tc && tc.basis === 'supplier_ledgers') bits.push('Tally doesn’t keep your suppliers’ bills one by one, so what you owe each supplier is worked out from your purchases and payments, oldest bills paid first. Due dates are the bill date plus how long you usually take to pay that supplier' +
     (Number(tc.advances) >= 1 ? '. ' + fmtINR(tc.advances) + ' paid ahead to suppliers is not netted off' : ''));
   if(dir === 'pay' && P.totals && Number(P.totals.other_owed) >= 1) bits.push(fmtINR(P.totals.other_owed) + ' is owed to commission agents, staff and the owner’s family, who are kept under creditors in your books. It is in Open, but not in Overdue to suppliers or the bills due on Home');

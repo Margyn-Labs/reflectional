@@ -266,6 +266,7 @@ async function loadTally(accountId, dir) {
         .filter((r) => r.amount > 0),
       truncated: !!(ctx.book && ctx.book.caps && ctx.book.caps.bills && ctx.book.caps.bills.truncated)
     };
+    if (dir === 'recv') { const n = require('./booksEngine').noCreditPeriod(ctx); if (n) out.no_credit_period = n; }
     if (dir === 'recv' && ctx.billTie && (ctx.billTie.trimmed.parties || ctx.billTie.added.parties)) Object.assign(out, { basis: 'bills_tied_to_ledgers', tie: ctx.billTie });
     return out;
   }
@@ -320,6 +321,7 @@ async function loadRows(accountId, dir, ctx = {}) {
       rows.push(...r.value.rows);
       coverage[n] = { rows: r.value.rows.length, truncated: r.value.truncated, cap: MAX_ROWS };
       if (r.value.basis) Object.assign(coverage[n], { basis: r.value.basis, advances: r.value.advances, tie: r.value.tie });
+      if (r.value.no_credit_period) coverage[n].no_credit_period = r.value.no_credit_period;
     } else {
       errors[n] = String((r.reason && r.reason.message) || r.reason).slice(0, 200);
     }
