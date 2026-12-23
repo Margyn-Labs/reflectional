@@ -50,6 +50,7 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   const feed = path.join(__dirname, 'feed'); fs.mkdirSync(feed, { recursive: true });
   fs.copyFileSync(newExe, path.join(feed, 'new.exe')); const buf = fs.readFileSync(newExe), sha = require('crypto').createHash('sha512').update(buf).digest('base64'), nv = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'))).version;
   fs.writeFileSync(path.join(feed, 'latest.yml'), `version: ${nv}\nfiles:\n  - url: new.exe\n    sha512: ${sha}\n    size: ${buf.length}\npath: new.exe\nsha512: ${sha}\nreleaseDate: '2026-12-22T00:00:00.000Z'\n`);
+  const ship = path.join(__dirname, 'ship', 'latest.yml'); if (fs.existsSync(ship)) { fs.copyFileSync(ship, path.join(feed, 'latest.yml')); fs.unlinkSync(path.join(feed, 'new.exe')); console.log('using the exact latest.yml that will be published'); }
   let got = []; http.createServer((q, r) => { const f = path.join(feed, path.basename(new URL(q.url, 'http://x').pathname)); if (!fs.existsSync(f)) { r.statusCode = 404; return r.end(); } got.push(path.basename(f)); r.setHeader('content-length', fs.statSync(f).size); fs.createReadStream(f).pipe(r); }).listen(8098, '127.0.0.1');
   if (PART === 'stall') {
   console.log('\n1. Control: 0.2.4, Tally behaves'); check((await install(oldExe)) === '0.2.4', 'old installer is 0.2.4');
@@ -72,6 +73,17 @@ const check = (ok, t) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${t}`); if (!ok
   launch(); check(await until(() => version() === nv, 150), `after the next normal start it updates itself to ${nv}`);
   await wait(8000); await new Promise((r) => front.listen(9000, '127.0.0.1', r)); calls = [];
   check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv), 150), 'then Tally is opened and the books arrive, nobody touched the agent');
+  } else if (PART === 'healthy') {
+  console.log('\n11. A working, paired 0.2.4 with Tally open; the exact file goes on the feed; nobody touches it');
+  check((await install(oldExe)) === '0.2.4', 'genuine 0.2.4 installed'); reset(); await pair(REAL); setCfg({ intervalMinutes: 1 });
+  const yh = path.join(root(), 'resources', 'app-update.yml'); fs.writeFileSync(yh, fs.readFileSync(yh, 'utf8').replace(/url: .*/, 'url: http://127.0.0.1:8098/'));
+  calls = []; launch(); check(await until(() => calls.some((c) => c.a === 'health' && c.v === '0.2.4'), 60), '0.2.4 is syncing'); const key = calls[0].key, t0 = Date.now();
+  check(await until(() => version() === nv, 240), `it updates itself to ${nv}`);
+  check(await until(() => calls.some((c) => c.a === 'health' && c.v === nv), 180), `it reopens by itself and reports ${nv}, ${Math.round((Date.now() - t0) / 1000)} s after its first sync`);
+  const after = calls.slice(calls.findIndex((c) => c.v === nv) - 0); calls = [];
+  check(await until(() => calls.some((c) => c.kind === 'ledgers' && c.rows > 0) && calls.some((c) => c.a === 'health' && c.v === nv && !c.err), 150), 'books keep arriving on the new version, no errors');
+  check(calls.every((c) => c.key === key), 'same pairing as before'); stop(); await wait(1500);
+  const kk = await run(REAL, 60); check(kk.some((c) => c.a === 'health' && c.v === nv && c.key === key), 'still paired and syncing after the PC is switched off and on');
   } else if (PART === 'walkin') {
   console.log('\n9. Locked-out 0.2.4 whose pairings were all disconnected; the person double-clicks the new installer and types a new code');
   check((await install(oldExe)) === '0.2.4', 'genuine 0.2.4 installed');

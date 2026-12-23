@@ -1,0 +1,8 @@
+version: 0.2.11
+files:
+  - url: https://www.margynlabs.com/agent/Margyn-Tally-Agent-Setup-0.2.11.exe
+    sha512: Xz9CekaVw6Qo/RAFlycT+VRWDIL1bY1JeRAZ+GIEfwuu7GgRZiLETfWvjZA7yv5MkLwdBWN/O1Oa0nk8afFeUw==
+    size: 78659189
+path: https://www.margynlabs.com/agent/Margyn-Tally-Agent-Setup-0.2.11.exe
+sha512: Xz9CekaVw6Qo/RAFlycT+VRWDIL1bY1JeRAZ+GIEfwuu7GgRZiLETfWvjZA7yv5MkLwdBWN/O1Oa0nk8afFeUw==
+releaseDate: '2026-12-22T17:01:00.000Z'
