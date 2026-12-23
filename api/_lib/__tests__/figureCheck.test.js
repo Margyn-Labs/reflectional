@@ -85,6 +85,11 @@ await part('Entries that never arrived', () => {
   const names = book(); names.ledgers.forEach((l) => { l.closing_balance = null; l.opening_balance = null; });
   r = FC.check(E.prepare(names, { now: NOW }));
   check('no balances sent: said to be uncompared, never passed', r.ok === false || r.checks.some((c) => c.ok === null && c.key === 'balance_receivables'), r.checks);
+  const lost = book(); lost.ledgers = lost.ledgers.filter((l) => l.name !== 'Loom');
+  check('an account left out of the sync: the accounts no longer net off', bad(FC.check(E.prepare(lost, { now: NOW }))).includes('trial_balance'));
+  const cnt = (n) => bad(FC.check(read({ book: { diagnostics: { ledgers: { received: 11 }, vouchers: { months: { '2026-05': { tally: n } } } } } })));
+  check('a month with fewer entries than Tally counted is reported; one with all of them isn\'t', cnt(8).includes('entry_count') && !cnt(7).length && !cnt(6).length, [cnt(8), cnt(7)]);
+  check('fewer accounts than Tally sent is reported', bad(FC.check(read({ book: { diagnostics: { ledgers: { received: 12 } } } }))).includes('account_count'));
   const one = book(); one.vouchers[3].entries[0].amount += 700;
   check('an entry whose two sides differ is reported', bad(FC.check(E.prepare(one, { now: NOW }))).includes('entries_balance'));
   const op = book(); op.ledgers.find((l) => l.name === 'Capital').opening_balance += 5000; op.ledgers.find((l) => l.name === 'Capital').closing_balance += 5000;

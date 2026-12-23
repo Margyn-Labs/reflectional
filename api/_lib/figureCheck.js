@@ -177,6 +177,32 @@ function tallyChecks(ctx, { add, part, notes, an, wc, rows, fyFrom }) {
     add('sales', 'sales', p.net_sales, books, slack(rows.length), 'against the sales accounts\' own movement this year');
   });
 
+  // Every account together: an entry moves two sides, so all closing balances net to what all openings net to. One
+  // account left out of the sync breaks it.
+  part('trial_balance', null, () => {
+    if (ours) throw new Error('balances were brought forward by Margyn');
+    let cl = 0, op = 0, n = 0;
+    for (const l of live) { const o = open(l); if (l.closing_balance == null && !(o && num(o.v))) continue; n++; cl += num(balance(l)); if (o) op += sign * num(o.v); }
+    if (!n) throw new Error('Tally sent no balances');
+    add('trial_balance', null, cl, op, slack(n * 10), `${n} accounts: closing balances net to the same as the openings`);
+  });
+  // Tally's own count of entries, month by month, from the agent's last full read. Later edits can only be fewer by deletion,
+  // so a month Margyn holds less of than Tally counted is entries that didn't arrive.
+  part('entry_count', null, () => {
+    const months = ((ctx.book.diagnostics || {}).vouchers || {}).months;
+    if (!months) return;
+    const held = {}; let short = 0, all = 0; const where = [];
+    for (const v of ((ctx.book.vouchers) || []).concat(ctx.future || [], ((an.quality || {}).set_aside_deleted) || [])) if (v && v.date && v.is_cancelled !== true) { const d = A.parseDate(v.date); if (d) { const m = d.toISOString().slice(0, 7); held[m] = (held[m] || 0) + 1; } }
+    for (const m of Object.keys(months)) { const t = months[m] && months[m].tally; if (t == null) continue; all += +t; const miss = +t - (held[m] || 0); if (miss > 0) { short += miss; where.push(m); } }
+    add('entry_count', null, all - short, all, 0, where.length ? `${short} entries Tally counted aren't held: ${where.join(', ')}` : `no month is short of Tally's own count (${all.toLocaleString('en-IN')} entries)`);
+  });
+  part('account_count', null, () => {
+    const sent = ((ctx.book.diagnostics || {}).ledgers || {}).received;
+    if (sent == null) return;
+    const have = (ctx.book.ledgers || []).filter((l) => l && !l.history_only).length;
+    add('account_count', null, Math.min(have, +sent), +sent, 0, `${sent} accounts sent by Tally, ${have} held`);
+  });
+
   part('opening_balances', null, () => {
     const o = live.reduce((t, l) => t + sign * num(l.period_opening_balance != null ? l.period_opening_balance : l.opening_balance), 0);
     // Tally itself shows this as "Difference in opening balances": the accountant's to fix, and no figure here is wrong by it.
