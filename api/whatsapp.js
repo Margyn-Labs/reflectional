@@ -1178,8 +1178,12 @@ async function syncChaseQueueAllSources(userId, config) {
     console.error('chase: could not read receivables for', userId, err.message);
     return { created, skipped_no_phone, phones_added };
   }
-  const { items, openIds } = chase.chaseItemsFromPosition(pos.groups);
-  const readCleanly = !Object.keys(pos.errors || {}).length;
+  const { items: every, openIds } = chase.chaseItemsFromPosition(pos.groups);
+  // Tally's bill list alone, not lined up with the ledgers (moneyModel.loadTally): it can still list paid bills, so nobody is chased from it.
+  // Nor from a total that doesn't agree with the books after the last sync (figureCheck.js).
+  const tc = (pos.coverage || {}).tally || {}, unchecked = tc.basis === 'bills_not_checked' || !!tc.not_confirmed;
+  const items = unchecked ? every.filter((i) => i.src !== 'tally') : every;
+  const readCleanly = !Object.keys(pos.errors || {}).length && !unchecked;
 
   let parties = [];
   try {

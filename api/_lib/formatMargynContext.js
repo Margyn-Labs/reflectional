@@ -156,7 +156,7 @@ export function formatMargynContext(context) {
     const lines = [];
     lines.push(`Source: TallyPrime desktop agent${tally.company_name ? ' (company ' + tally.company_name + ')' : ''}${tally.as_of ? ', last sync ' + new Date(tally.as_of).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''}. One source (the business's own books). Every entry is readable with the books tools.`);
     if (tb.receivable_total != null) lines.push(`Bill-wise receivables outstanding (per Tally): ${inr(tb.receivable_total)}`);
-    if (tb.payable_total != null) lines.push(`Bill-wise payables outstanding (per Tally): ${inr(tb.payable_total)}${tb.overdue_total ? ' (' + inr(tb.overdue_total) + ' overdue)' : ''}`);
+    if (tb.payable_total != null) lines.push(`Bill-wise payables outstanding (per Tally): ${inr(tb.payable_total)}. Tally's bill list only; for what is owed, use money_owed.${tb.overdue_total ? ' Past due across customers\' and suppliers\' bills together: ' + inr(tb.overdue_total) + '.' : ''}`);
     if (tv.count != null) {
       const byType = tv.by_type || {};
       const typeStr = Object.keys(byType).map((k) => `${byType[k]} ${k}`).join(', ');

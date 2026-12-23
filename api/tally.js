@@ -43,7 +43,7 @@ const {
   selectRows
 } = require('./_lib/supabaseRest');
 const { track } = require('./_lib/track');
-const { computeAnalytics, asOfToday, applyTiedReceivables, PL_BUCKETS, nameKey: taNameKey } = require('./_lib/tallyAnalytics');
+const { computeAnalytics, asOfToday, PL_BUCKETS, nameKey: taNameKey } = require('./_lib/tallyAnalytics');
 const { calibrateBills } = require('./_lib/tallyBills');
 const { classifyLedgersWithAI } = require('./_lib/tallyAiClassify');
 const { archiveRaw, pagedAll, loadTallyBook, bookKey, readSaved, writeSaved } = require('./_lib/tallyData');
@@ -301,7 +301,7 @@ async function handleSummary(req, res) {
     const t = v.voucher_type || 'Other';
     byType[t] = (byType[t] || 0) + 1;
     const ms = dateMs(v.date);
-    if (!Number.isNaN(ms) && ms >= cutoff) {
+    if (!Number.isNaN(ms) && ms >= cutoff && ms <= Date.now()) {   // an entry dated ahead hasn't happened yet
       const amt = Math.abs(Number(v.amount) || 0);
       const bt = v.voucher_base || t;
       if (/\bsales?\b/i.test(bt) && !/credit|return|order/i.test(bt)) sales30 += amt;
@@ -370,7 +370,7 @@ const _analyticsDone = new WeakMap();   // book -> { k, body }
  * (tallyData.bookKey), the promises to pay the forecast uses, the credit rate and the India date. Same key: it
  * is served as is (~1 s instead of ~15 s of sums). The books moved on since (a new sync, a placement): the last
  * answer is served at once marked `stale`, and the page asks again with fresh=1 for the new one. Tally only. */
-const ANSWER_VERSION = '2026-10-11-set-aside';
+const ANSWER_VERSION = '2026-12-23-number-truth';
 const istDay = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 function savedAnalyticsPath(userId, q) {
   return `analytics/${userId}/${crypto.createHash('sha1').update(String(q.company || '') + '|' + String(q.credit_rate || '')).digest('hex')}.json.gz`;
@@ -508,34 +508,12 @@ async function handleAnalytics(req, res) {
   // and today's run kept so tomorrow's can be graded (forecastStore.js). Never blocks the page.
   let forecast_v2 = null, ctxB = null;
   try { ctxB = prepareBooks(book, { analytics: out }); } catch (e) { console.error('[tally] prepare failed:', e.message); }
-  // Suppliers Tally doesn't keep bill by bill: what you owe is each supplier's balance rebuilt from the entries
-  // (cashFlowModel.supplierOpenItems), the same figure the Payables page shows, not the few stray bills Tally has.
+  // What is owed both ways, days to get paid and each customer's row were tied to the ledgers while preparing the
+  // books (billTieOut.tieWorkingCapital), the same for this page, chat and WhatsApp.
   const wc = out.working_capital || {};
-  if (ctxB && wc.suppliers_tracked_billwise === false) {
-    try {
-      const led = cashFlow.supplierOpenItems(ctxB);
-      Object.assign(wc, { payables_billwise: wc.payables, payables: led.total, supplier_advances: led.advances, payables_basis: 'supplier_ledgers' });
-    } catch (e) { console.error('[tally] supplier ledgers failed:', e.message); }
-  }
-  // Customers: owed = their bills lined up with their ledger balances (billTieOut.js), the same list Receivables shows.
   if (ctxB && ctxB.billTie && (ctxB.billTie.trimmed.parties || ctxB.billTie.added.parties)) {
-    const recvB = ctxB.bills.filter((b) => b.direction !== 'payable' && !b.advance);
-    const tot = recvB.reduce((a, b) => a + Math.abs(Number(b.closing_balance) || 0), 0);
-    const od = recvB.filter((b) => Number(b.overdue_days) > 0).reduce((a, b) => a + Math.abs(Number(b.closing_balance) || 0), 0);
-    Object.assign(wc, { receivables_billwise: wc.receivables, receivables: Math.round(tot * 100) / 100, receivables_overdue: Math.round(od * 100) / 100, receivables_basis: 'bills_tied_to_ledgers', bill_tie: ctxB.billTie });
-    // Days to get paid, the cost of waiting and each customer's row follow the same figure as the card.
-    try { applyTiedReceivables(out, recvB); } catch (e) { console.error('[tally] tied receivables failed:', e.message); }
     const t = ctxB.billTie;
     out.quality.reasons.push(`What customers owe follows their ledger balances: ${t.trimmed.parties ? `₹${t.trimmed.amount.toLocaleString('en-IN')} of bills for ${t.trimmed.parties} customers is already paid by their ledgers (not knocked off in Tally)` : ''}${t.trimmed.parties && t.added.parties ? '; ' : ''}${t.added.parties ? `₹${t.added.amount.toLocaleString('en-IN')} owed by ${t.added.parties} customers isn't split into bills in Tally, so it is taken from their entries` : ''}.`);
-  }
-  // Money customers have paid ahead: the customer ledgers that stand in credit today (Tally's own balances),
-  // not the few bills Tally happens to mark as advances.
-  if (ctxB) {
-    try {
-      let adv = 0, known = 0;
-      for (const p of cashFlow.partyBalancesToday(ctxB).values()) { if (p.bucket !== 'debtor' || p.balance == null) continue; known++; if (p.balance < -0.5) adv += -p.balance; }
-      if (known) Object.assign(wc, { customer_advances_billwise: wc.customer_advances, customer_advances: Math.round(adv * 100) / 100 });
-    } catch (e) { console.error('[tally] customer advances failed:', e.message); }
   }
   // Each customer and supplier as shown, against that party's own ledger in Tally (billTieOut.shownVsLedger).
   if (ctxB) {
@@ -567,7 +545,9 @@ async function handleAnalytics(req, res) {
   sw.mark('forecast');
   const body = { connected: true, company_name: company, companies, last_sync_at: lastSync, stale_hours: staleH, truncated, ...out, ...extra,
     // Which books system this is, the others connected, and their headline figures side by side (never added).
-    forecast_v2, cash_flow, borrowing,
+    forecast_v2, cash_flow, borrowing, receipts_month: ctxB ? require('./_lib/booksEngine').monthlyReceipts(ctxB) : null,
+    // Figures that don't agree with the books after the last sync, by name only (figureCheck.js): the pages say so.
+    figures_held: ctxB ? require('./_lib/figureCheck').publicView(ctxB).held : [],
     books_source: book.source || 'tally', books_source_name: srcName, books_sources: book.sources || [], books_compare: book.compare || [] };
   // A placement Margyn just made changes the book next time (it is read with the book), so this is never kept past it.
   if (!placedNow) _analyticsDone.set(book, { k: doneKey, body });
@@ -1273,6 +1253,10 @@ async function handleHealth(req, res) {
     command = rows && rows[0] && rows[0].agent_command && typeof rows[0].agent_command === 'object' ? rows[0].agent_command : null;
     if (command) await updateRows('tally_installs', `id=eq.${inst.id}`, { agent_command: null });
   } catch (e) { command = null; /* column not migrated yet */ }
+  // The report is the last step of a sync: compare Margyn's figures with the books as they now stand (figureCheck.js).
+  // Behind the answer, so the agent never waits; where that isn't possible the next WhatsApp update's run does it.
+  const FC = require('./_lib/figureCheck');
+  FC.inBackground(() => FC.afterSync(inst.user_id));
   return json(res, 200, { ok: true, agent: agentDirective(command) });
 }
 

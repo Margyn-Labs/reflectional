@@ -11,7 +11,7 @@
  * CommonJS, zero-npm.
  */
 
-const E = require('./booksEngine');
+const FIG = require('./figureCheck'), E = require('./booksEngine');
 const CFS = require('./cashFlowStatement');
 const FORMULAS = require('../../app/js/margyn-formulas.js');
 // The books from whichever system keeps them (Tally, Zoho Books, Odoo): the one place for the Books category.
@@ -230,16 +230,17 @@ async function exec(name, input, userId, perms) {
     const { ctx } = await contextFor(userId);
     if (!ctx) return { connected: false, note: 'No books are connected for this business (Tally, Zoho Books or Odoo), so there are no books to read. Connect one under Organisations and sources.' };
     if (!ctx.rows.length) return { connected: true, note: ctx.source === 'tally' ? 'Tally is connected but no entries have synced yet. Is the Tally PC on with the Margyn agent running?' : ctx.source_name + ' is connected but no entries have synced yet.' };
-    if (name === 'borrowing_history') return CFS.borrowingTool(ctx, input || {}, await borrowLimits(userId));
+    if (name === 'borrowing_history') return FIG.label(name, input, CFS.borrowingTool(ctx, input || {}, await borrowLimits(userId)), ctx);
     if (name === 'books_health_check') { const BH = require('./booksHealth'); return BH.answer(ctx, (await BH.load(userId)).rows, perms); }
     // Zoho Books / Odoo: the 13-week forecast the Cash page draws rides along with cash, so WhatsApp (no screen to
     // read it from) answers "cash in 4 weeks" too, instead of "I don't have a forecast" (31 Oct 2026). Tally unchanged.
     if (name === 'cash_and_loans' && !/^tally/i.test(ctx.source || 'tally')) {
       const out = RUN[name](ctx, input || {});
       try { const fc = await forecastFor(ctx, userId); if (fc) out.cash_forecast = fc; } catch (e) { /* cash still answers */ }
-      return out;
+      return FIG.label(name, input, out, ctx);
     }
-    return RUN[name](ctx, input || {});
+    // A figure that doesn't agree with the books after the last sync says so (figureCheck.js).
+    return FIG.label(name, input, RUN[name](ctx, input || {}), ctx);
   } catch (e) {
     console.error('[booksTools] ' + name + ' failed:', e.message);
     return { error: 'I couldn\'t read the books just now. Try again in a moment.' };

@@ -27,6 +27,8 @@
  * CommonJS, zero-npm.
  */
 
+const A = require('./tallyAnalytics');
+
 const DAY = 86400000;
 const HORIZON_DAYS = 91;
 const HALF_LIFE = 60;   // days: a payment this long ago counts half as much as one today when learning habits
@@ -61,16 +63,42 @@ const CATEGORY_LABEL = {
 
 /* ------------------------------------------------------------------ 1. movements */
 
+/** "GST PAID" and the like are GST whichever group they sit in (often Provisions): as a transfer, the forecast never saw the GST go out. */
+const isGst = (l) => A.GST_NAME.test(l.ledger || '') && !A.NOT_GST.test(l.ledger || '') && !A.PL_BUCKETS.includes(l.bucket) && l.bucket !== 'debtor' && l.bucket !== 'creditor';
+/** Wages, PF and expenses first booked as payable, then paid: running costs, though the account sits under Current Liabilities or Provisions. */
+const DUES = /\b(salar(?:y|ies)|wages?|bonus|stipend|remuneration|provident|p\.?f\.?|e\.?p\.?f\.?|e\.?s\.?i\.?c?|gratuity|professional\s+tax|audit\s+fees?|rent|electricity|expenses?)\b/i;
+const isDues = (l) => l.bucket === 'balance_sheet' && DUES.test(l.ledger || '') && !/advance|deposit|prepaid|receivable|loan/i.test(l.ledger || '');
+const TAX_DUES = /\bt\.?[dc]\.?s\b|income\s*tax|advance\s*tax/i;
+const categoryOf = (l) => (!l ? 'other' : isGst(l) || (l.bucket === 'balance_sheet' && TAX_DUES.test(l.ledger || '')) ? 'tax' : isDues(l) ? 'running_costs' : CATEGORY_OF[l.bucket] || 'other');
 /** One event per entry that moved money in or out of the bank: { ms, day, amount (+in/−out), category, ledger, party }. */
-function cashEvents(ctx, rows) {
+/**
+ * Is this line the business's own cash? Bank, cash and a sweep deposit (booksEngine.moneyByRow), the accounts
+ * analytics.cash adds up; money swept into the deposit hasn't gone anywhere. o.overdraft: overdraft and cash credit too.
+ */
+function isCashLine(ctx, l, o) {
+  const m = ctx.moneyAccounts, k = m && A.nameKey(l.ledger);
+  if (o && o.overdraft && (l.bucket === 'bank_od' || (m && m.od.has(k)))) return true;
+  if (m && m.od.has(k)) return false;
+  return CASH.has(l.bucket) || !!(m && m.cash.has(k));
+}
+function cashEvents(ctx, rows, o) {
   const out = [];
   for (const r of rows || ctx.rows) {
     let move = 0;
     const others = [];
-    for (const l of r.lines) { if (CASH.has(l.bucket)) move += -l.amount; else others.push(l); }
+    for (const l of r.lines) { if (isCashLine(ctx, l, o)) move += -l.amount; else others.push(l); }
     if (Math.abs(move) < 0.5) continue;   // a transfer between two bank accounts nets to nothing
+    // One receipt or payment for several customers or suppliers: one event each, not all of it on the first.
+    const who = others.filter((l) => (l.bucket === 'debtor' || l.bucket === 'creditor') && Math.sign(l.amount) === Math.sign(move));
+    if (who.length > 1 && new Set(who.map((l) => l.bucket)).size === 1 && new Set(who.map((l) => keyOf(l.ledger))).size > 1) {
+      const tot = who.reduce((t, l) => t + l.amount, 0), rest = others.filter((l) => !who.includes(l)).reduce((t, l) => t + Math.abs(l.amount), 0);
+      if (rest <= 0.25 * Math.abs(tot)) {
+        for (const l of who) out.push({ ms: r.dt.getTime(), day: r.day, amount: move * l.amount / tot, category: categoryOf(l), ledger: l.ledger, party: l.ledger, kind: r.kind });
+        continue;
+      }
+    }
     const top = others.slice().sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))[0];
-    out.push({ ms: r.dt.getTime(), day: r.day, amount: move, category: (top && CATEGORY_OF[top.bucket]) || 'other', ledger: top ? top.ledger : null, party: r.party || null, kind: r.kind });
+    out.push({ ms: r.dt.getTime(), day: r.day, amount: move, category: categoryOf(top), ledger: top ? top.ledger : null, party: r.party || null, kind: r.kind });
   }
   return out;
 }
@@ -86,11 +114,11 @@ function futureEvents(ctx) {
     for (const e of Array.isArray(v.entries) ? v.entries : []) {
       if (!e || !e.ledger) continue;
       const b = ctx.cls(e.ledger);
-      if (CASH.has(b)) move += -num(e.amount); else others.push({ ledger: e.ledger, bucket: b, amount: num(e.amount) });
+      if (isCashLine(ctx, { ledger: e.ledger, bucket: b })) move += -num(e.amount); else others.push({ ledger: e.ledger, bucket: b, amount: num(e.amount) });
     }
     if (Math.abs(move) < 0.5) continue;
     const top = others.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))[0];
-    out.push({ ms, day: dayKey(ms), amount: move, category: (top && CATEGORY_OF[top.bucket]) || 'other', ledger: top ? others.filter((x) => Math.abs(x.amount) >= 1).slice(0, 2).map((x) => x.ledger).join(' + ') || top.ledger : null, party: v.party_name || null, narration: v.narration || null });
+    out.push({ ms, day: dayKey(ms), amount: move, category: categoryOf(top), ledger: top ? others.filter((x) => Math.abs(x.amount) >= 1).slice(0, 2).map((x) => x.ledger).join(' + ') || top.ledger : null, keys: others.filter((x) => Math.abs(x.amount) >= 1).map((x) => keyOf(x.ledger)), party: v.party_name || (top && (top.bucket === 'debtor' || top.bucket === 'creditor') ? top.ledger : null), narration: v.narration || null });
   }
   return out.sort((a, b) => a.ms - b.ms);
 }
@@ -136,6 +164,7 @@ function positionHistory(ctx) {
   const pts = (((ctx.analytics || {}).cash_history) || {}).points || [];
   if (!pts.length) return null;
   let recvToday = 0, payToday = 0;
+  const owedBy = new Map(), partyDay = new Map();
   const booksOnly = /^(zoho|odoo)$/.test(String((ctx.book && ctx.book.source) || ''));
   if (booksOnly) {
     // Zoho Books / Odoo: customer and supplier accounts carry no balance, their open invoices and bills are what is
@@ -146,12 +175,14 @@ function positionHistory(ctx) {
       if (b.direction === 'payable') payToday += amt; else recvToday += amt;
     }
   } else {
-    const bal = partyBalancesToday(ctx);
-    for (const x of bal.values()) { if (x.balance == null) continue; if (x.bucket === 'debtor') recvToday += x.balance; else payToday += -x.balance; }
+    // Party by party: an advance you gave one supplier doesn't make you owe the others less. Netting them showed
+    // suppliers owed less here than on every other page (23 Dec 2026).
+    for (const [k, x] of partyBalancesToday(ctx)) { if (x.balance == null) continue; const v = x.bucket === 'debtor' ? x.balance : -x.balance; owedBy.set(k, { debtor: x.bucket === 'debtor', v }); if (v > 0) { if (x.bucket === 'debtor') recvToday += v; else payToday += v; } }
   }
   const recvMove = new Map(), payMove = new Map(), salesDay = new Map();
   for (const r of ctx.rows) {
     for (const l of r.lines) {
+      if (owedBy.has(keyOf(l.ledger))) { if (!partyDay.has(r.day)) partyDay.set(r.day, []); partyDay.get(r.day).push([keyOf(l.ledger), l.amount]); }
       if (l.bucket === 'debtor') recvMove.set(r.day, (recvMove.get(r.day) || 0) - l.amount);
       if (l.bucket === 'creditor') payMove.set(r.day, (payMove.get(r.day) || 0) + l.amount);
     }
@@ -163,6 +194,14 @@ function positionHistory(ctx) {
   const byDay = new Map();
   for (let i = days.length - 1; i >= 0; i--) {
     byDay.set(days[i], { recv, pay });
+    if (!booksOnly) {
+      for (const [k, a] of partyDay.get(days[i]) || []) {
+        const p = owedBy.get(k), was = Math.max(0, p.v);
+        p.v += p.debtor ? a : -a;   // back to the balance before this entry
+        if (p.debtor) recv += Math.max(0, p.v) - was; else pay += Math.max(0, p.v) - was;
+      }
+      continue;
+    }
     recv -= recvMove.get(days[i]) || 0;
     pay -= payMove.get(days[i]) || 0;
   }
@@ -181,9 +220,9 @@ function positionHistory(ctx) {
       days_to_collect: spanDays >= 60 && sales90 > 0 ? Math.round(b.recv / (sales90 / (booksOnly ? Math.min(90, spanDays) : spanDays))) : null });   // Tally unchanged
   }
   // Zoho Books / Odoo: this week's days to collect is Margin's own "Days to get paid" (it reads to the last entry,
-  // this walks to today, so they rounded 239 against 240, 1 Nov 2026). Tally unchanged.
+  // this walks to today, so they rounded 239 against 240, 1 Nov 2026).
   const mDso = num(((ctx.analytics || {}).working_capital || {}).dso_days);
-  if (booksOnly && weekly.length && mDso > 0) weekly[0].days_to_collect = Math.round(mDso);
+  if (weekly.length && mDso > 0) weekly[0].days_to_collect = Math.round(mDso);
   return { weeks: weekly.reverse(), receivables_today: r0(recvToday), payables_today: r0(payToday) };
 }
 
@@ -225,7 +264,7 @@ function partyHabits(ctx, cutMs, bucket) {
   for (const r of ctx.rows) {
     const ms = r.dt.getTime();
     if (ms > cutMs) break;   // rows are in date order
-    const cashIn = r.lines.some((l) => CASH.has(l.bucket));
+    const cashIn = r.lines.some((l) => isCashLine(ctx, l, { overdraft: true }));
     for (const l of r.lines) {
       if (l.bucket !== want) continue;
       const p = P(l.ledger), amount = sg * l.amount;
@@ -453,7 +492,8 @@ function recurringPayments(events, todayMs, exclude) {
   const by = new Map();
   for (const e of events) {
     if (e.amount >= 0 || !e.ledger || e.ms > todayMs) continue;
-    if (!['running_costs', 'transfers_loans', 'other'].includes(e.category)) continue;
+    // GST has its own line in the forecast; TDS and other monthly taxes don't, so they count here.
+    if (!(['running_costs', 'transfers_loans', 'other'].includes(e.category) || (e.category === 'tax' && A.NOT_GST.test(e.ledger)))) continue;
     const k = keyOf(e.ledger);
     if (exclude && exclude.has(k)) continue;
     const mk = monthKey(e.ms);
@@ -519,7 +559,10 @@ const SCEN = ['mid', 'low', 'high'];
  */
 function forecast(ctx, o) {
   const asOfMs = o.asOfMs;
-  const cut = asOfMs - 1;
+  // Live, today's entries are already in the opening cash, so they are read too (o.todayCounted) and today's own
+  // pace isn't added again. Reading only to yesterday counted a customer who paid today twice: in the cash and as
+  // money still to come (23 Dec 2026).
+  const cut = o.todayCounted ? asOfMs + DAY - 1 : asOfMs - 1, d0 = o.todayCounted ? 1 : 0;
   const rows = ctx.rows.filter((r) => r.dt.getTime() <= cut);
   const events = cashEvents(ctx, rows);
   const habits = customerHabits(ctx, cut);
@@ -546,16 +589,24 @@ function forecast(ctx, o) {
     open = [];
     for (const p of habits.parties.values()) for (const inv of p.open) open.push({ party: p.name, amt: inv.amt, ageDays: inv.ms == null ? 400 : Math.round((asOfMs - inv.ms) / DAY) });
   }
+  // Entries already in the books for later dates (EMIs, post-dated cheques). A customer's or a supplier's settles
+  // what is already open, so it takes the place of that much of their forecast, never on top of it.
+  const known = o.useFuture ? futureEvents(ctx).filter((e) => e.ms > cut && e.ms >= asOfMs) : [];
+  const openBy = new Map();
+  for (const it of open) openBy.set(keyOf(it.party), (openBy.get(keyOf(it.party)) || 0) + num(it.amt));
   // Promises first: they take the customer's oldest open amount.
   const promisedBy = new Map();
   for (const pr of o.promises || []) {
     const due = Math.max(0, Math.round((dayMs(pr.date) - asOfMs) / DAY));
     if (!Number.isFinite(due) || due > HORIZON_DAYS) continue;
-    const amt = num(pr.amount);
+    // A promise whose day passed more than three days ago was broken, and nobody pays more than they owe.
+    if (dayMs(pr.date) < asOfMs - 3 * DAY) continue;
+    const amt = Math.min(num(pr.amount), openBy.has(keyOf(pr.party)) ? Math.max(0, openBy.get(keyOf(pr.party)) - (promisedBy.get(keyOf(pr.party)) || 0)) : 0);
     if (amt <= 0) continue;
     promisedBy.set(keyOf(pr.party), (promisedBy.get(keyOf(pr.party)) || 0) + amt);
     put('mid', 'in', due, amt, 'promised'); put('high', 'in', due, amt, 'promised'); put('low', 'in', due + 7, amt, 'promised');
   }
+  for (const e of known) if (e.category === 'customers' && e.amount > 0 && e.party) promisedBy.set(keyOf(e.party), (promisedBy.get(keyOf(e.party)) || 0) + e.amount);
   const doubtful = { amount: 0, parties: new Map() };
   const customerRows = new Map();
   for (const it of open.slice().sort((a, b) => b.ageDays - a.ageDays)) {
@@ -586,12 +637,16 @@ function forecast(ctx, o) {
   }
 
   // --- money in: new sales, collected the way customers actually pay ---
-  const salesByMs = new Map();
+  const salesByMs = new Map(), cashSalesByMs = new Map();
   for (const r of rows) {
     if (r.kind !== 'sales' && r.kind !== 'credit_note') continue;
     const ms = r.dt.getTime();
-    salesByMs.set(ms, (salesByMs.get(ms) || 0) + (r.kind === 'sales' ? r.total : -r.total));
+    // Sold for cash is collected that day; only what went on a customer's account waits.
+    const cashPart = r.kind === 'sales' ? Math.min(r.total, Math.max(0, num(r.from_customers))) : 0;
+    if (cashPart) cashSalesByMs.set(ms, (cashSalesByMs.get(ms) || 0) + cashPart);
+    salesByMs.set(ms, (salesByMs.get(ms) || 0) + (r.kind === 'sales' ? r.total - cashPart : -r.total));
   }
+  const cashSalesPace = weeklyPace(cashSalesByMs, asOfMs);
   const salesPace = weeklyPace(salesByMs, asOfMs);
   // New invoices are collected the way invoices have been: the same arrival curve, from day 0.
   const fresh = arrival(null, habits, 0, cut) || { pmf: [[20, 0.1], [35, 0.2], [45, 0.4], [60, 0.2], [90, 0.1]], unpaid: 0 };
@@ -599,16 +654,19 @@ function forecast(ctx, o) {
   const lagScale = { mid: 1, low: 1.25, high: 0.85 }, salesScale = { mid: 1, low: 0.9, high: 1 };
   for (const s of SCEN) {
     const perDay = salesPace.median / 7 * salesScale[s] * f;
-    for (let d = 0; d < HORIZON_DAYS; d++) for (const [t, pr] of fresh.pmf) put(s, 'in', d + Math.round(t * lagScale[s]), perDay * pr, 'customers_new');
+    for (let d = d0; d < HORIZON_DAYS; d++) for (const [t, pr] of fresh.pmf) put(s, 'in', d + Math.round(t * lagScale[s]), perDay * pr, 'customers_new');
+    for (let d = d0; d < HORIZON_DAYS; d++) put(s, 'in', d, cashSalesPace.median * cashSalesPace.dowShare[dowOf(asOfMs + d * DAY)] * salesScale[s] * f, 'customers_new');
   }
 
   // --- money out: entries already in the books for later dates (EMIs entered ahead) ---
-  const known = o.useFuture ? futureEvents(ctx).filter((e) => e.ms >= asOfMs) : [];
-  const knownLedgers = new Set(known.map((e) => keyOf(e.ledger)));
+  // Every account on the entry, for its month: an EMI is principal and interest on one entry, and matching only the
+  // two names joined together counted the EMI again as a monthly payment.
+  const knownIn = new Set();
+  for (const e of known) for (const k of e.keys || [keyOf(e.ledger)]) knownIn.add(k + '|' + monthKey(e.ms));
   for (const e of known) for (const s of SCEN) put(s, e.amount > 0 ? 'in' : 'out', Math.round((e.ms - asOfMs) / DAY), Math.abs(e.amount), 'known_ahead');
 
   // --- money out: recurring payments on their day ---
-  const recurring = recurringPayments(events, cut, knownLedgers);
+  const recurring = recurringPayments(events, cut);
   const recurringKeys = new Set(recurring.map((x) => keyOf(x.ledger)));
   const asOfDate = new Date(asOfMs);
   for (const rc of recurring) {
@@ -616,6 +674,7 @@ function forecast(ctx, o) {
       const y = asOfDate.getUTCFullYear(), mo = asOfDate.getUTCMonth() + m;
       const last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
       const when = Date.UTC(y, mo, Math.min(rc.day_of_month, last));
+      if (knownIn.has(keyOf(rc.ledger) + '|' + monthKey(when))) continue;
       let amt = rc.amount;
       if (m === 0) { amt = Math.max(0, rc.amount - rc.paid_this_month); if (when < asOfMs) { if (amt < 0.5 * rc.amount) continue; } }
       const d = Math.max(0, Math.round((when - asOfMs) / DAY));
@@ -640,7 +699,9 @@ function forecast(ctx, o) {
   for (const r of rows) {
     if (r.kind !== 'purchase' && r.kind !== 'debit_note') continue;
     const ms = r.dt.getTime();
-    purchByMs.set(ms, (purchByMs.get(ms) || 0) + (r.kind === 'purchase' ? r.total : -r.total));
+    // Bought for cash is already in directPace.
+    const cashPart = r.kind === 'purchase' ? Math.min(r.total, Math.max(0, num(r.to_suppliers))) : 0;
+    purchByMs.set(ms, (purchByMs.get(ms) || 0) + (r.kind === 'purchase' ? r.total - cashPart : -r.total));
   }
   const purchPace = weeklyPace(purchByMs, asOfMs), directPace = weeklyPace(directByMs, asOfMs);
   // Two ways to forecast supplier payments, both computed; the self-check scores both on these books and the
@@ -664,19 +725,37 @@ function forecast(ctx, o) {
     }
     for (const x of SCEN) {
       const perDay = purchPace.median / 7 * (x === 'low' ? 1.1 : x === 'high' ? 0.95 : 1);
-      for (let d = 0; d < HORIZON_DAYS; d++) {
+      for (let d = d0; d < HORIZON_DAYS; d++) {
         for (const [t, pr] of supFresh.pmf) add('bills', x, d + t, perDay * pr);
         add('bills', x, d, directPace.median * directPace.dowShare[dowOf(asOfMs + d * DAY)]);
       }
     }
   }
-  for (const x of SCEN) for (let d = 0; d < HORIZON_DAYS; d++) add('pace', x, d, supPace.median * supPace.dowShare[dowOf(asOfMs + d * DAY)] * (x === 'low' ? 1.1 : x === 'high' ? 0.95 : 1));
+  for (const x of SCEN) for (let d = d0; d < HORIZON_DAYS; d++) add('pace', x, d, supPace.median * supPace.dowShare[dowOf(asOfMs + d * DAY)] * (x === 'low' ? 1.1 : x === 'high' ? 0.95 : 1));
   const supMethod = o.supplierMethod === 'bills' && billsOk ? 'bills' : o.supplierMethod === 'pace' || !billsOk ? 'pace' : 'bills';
   const sf = o.supplierFactor || 1;
-  for (const x of SCEN) alt[supMethod][x].forEach((amt, d) => put(x, 'out', d, amt * sf, 'suppliers'));
+  // Nobody pays suppliers more than they are owed: the total by any day stops at what is open now plus what will be
+  // bought by then. A few heavy weeks of clearing old dues, carried on for 13 weeks, had paid out far more
+  // than could ever be owed (23 Dec 2026). What will be bought = everything credited to suppliers, on any
+  // entry. One week's payments of slack: some are paid a little ahead.
+  const credByMs = new Map();
+  for (const r of rows) for (const l of r.lines) if (l.bucket === 'creditor' && l.amount > 0 && !recurringKeys.has(keyOf(l.ledger))) credByMs.set(r.dt.getTime(), (credByMs.get(r.dt.getTime()) || 0) + l.amount);
+  const credPace = weeklyPace(credByMs, asOfMs), mean = (a) => a.reduce((t, x) => t + x, 0) / Math.max(1, a.length);
+  const boughtDaily = Math.max(credPace.median, mean(credPace.weeks)) / 7;
+  let owedNow = 0;
+  for (const p of sup.parties.values()) if (!recurringKeys.has(keyOf(p.name))) for (const b of p.open) owedNow += b.amt;
+  const capped = (daily, k) => {
+    let paid = 0;
+    return daily.map((amt, d) => { const can = Math.max(0, owedNow + boughtDaily * (d + 1) + directPace.median / 7 * (d + 7) + supPace.median - paid); const v = Math.min(amt * k, can); paid += v; return v; });
+  };
+  if (sup.parties.size) for (const m of ['bills', 'pace']) for (const x of SCEN) alt[m][x] = capped(alt[m][x], m === supMethod ? sf : 1);
+  else for (const x of SCEN) alt[supMethod][x] = alt[supMethod][x].map((amt) => amt * sf);
+  const supKnown = known.filter((e) => e.category === 'suppliers' && e.amount < 0).reduce((t, e) => t - e.amount, 0);
+  if (supKnown > 0) for (const x of SCEN) { let left = supKnown; alt[supMethod][x] = alt[supMethod][x].map((amt) => { const use = Math.min(left, amt); left -= use; return amt - use; }); }
+  for (const x of SCEN) alt[supMethod][x].forEach((amt, d) => put(x, 'out', d, amt, 'suppliers'));
   if (o.trace) for (const m of ['bills', 'pace']) partsDaily['suppliers_' + m] = alt[m].mid.map((v) => -v);
   const bySupplier = supMethod === 'bills';
-  for (const x of SCEN) for (let d = 0; d < HORIZON_DAYS; d++) put(x, 'out', d, otherPace.median * otherPace.dowShare[dowOf(asOfMs + d * DAY)], 'running_costs');
+  for (const x of SCEN) for (let d = d0; d < HORIZON_DAYS; d++) put(x, 'out', d, otherPace.median * otherPace.dowShare[dowOf(asOfMs + d * DAY)], 'running_costs');
 
   // --- money out: GST on the 20th: the books' estimate, calibrated by what was actually paid ---
   // A month's GST is paid the next month. Over the last three months, what went out as tax against what the
@@ -684,7 +763,7 @@ function forecast(ctx, o) {
   const gstAll = (ctx.analytics || {}).gst_estimate || [];
   const gstRows = gstAll.filter((g) => g.month < monthKey(asOfMs));
   const lastGst = gstRows.slice(-1)[0];
-  const taxPaidIn = (mk) => events.filter((e) => e.category === 'tax' && e.amount < 0 && monthKey(e.ms) === mk).reduce((t, e) => t - e.amount, 0);
+  const taxPaidIn = (mk) => events.filter((e) => e.category === 'tax' && !A.NOT_GST.test(e.ledger || '') && e.amount < 0 && monthKey(e.ms) === mk).reduce((t, e) => t - e.amount, 0);
   let estSum = 0, paidSum = 0;
   for (let m = 1; m <= 3; m++) {
     const payMonth = addMonths(monthKey(asOfMs), -m), est = gstAll.find((g) => g.month === addMonths(payMonth, -1));
@@ -854,7 +933,7 @@ function build(ctx, o) {
   // Today's open invoices are rebuilt oldest-first from the entries, the same way as in every self-check run,
   // so what the live forecast does is exactly what was scored on these books.
   const openItems = opts.openItems || null;
-  const fc = forecast(ctx, { asOfMs: todayMs, opening: num(cash.total), openItems, promises: opts.promises || [], collectionFactor: check.collection_factor, supplierMethod: check.supplier_method, supplierFactor: check.supplier_factor, useFuture: true });
+  const fc = forecast(ctx, { asOfMs: todayMs, opening: num(cash.total), openItems, promises: opts.promises || [], collectionFactor: check.collection_factor, supplierMethod: check.supplier_method, supplierFactor: check.supplier_factor, useFuture: true, todayCounted: true });
   // The range: as wide as this forecast has actually missed on these books (self-check), when it has enough runs.
   if (Object.keys(check.error_by_week).length >= 2) {
     fc.band_basis = 'past_misses';
@@ -879,9 +958,10 @@ function build(ctx, o) {
   if (check.supplier_miss) notes.push(check.supplier_method === 'pace'
     ? `Supplier payments follow your recent weekly pace: on your last ${check.runs} weeks that predicted them better than bill-by-bill timing.`
     : `Supplier payments follow each supplier’s open bills and how quickly you usually pay them: on your last ${check.runs} weeks that predicted them better than a weekly average.`);
+  if (fc.weeks.length > 8) notes.push('Weeks 9 to 13 go further out than any past forecast could be checked, so read them as a direction, not a figure.');
   notes.push('Loan drawdowns, overdraft movements and transfers are left out unless they repeat monthly or are already entered for a later date.');
   return { version: 2, ...fc, history: hist ? hist.weeks : [], receivables_today: hist ? hist.receivables_today : null, payables_today: hist ? hist.payables_today : null,
-    self_check: check, notes, accuracy: accuracyFromRuns(opts.pastRuns || [], (ctx.analytics.cash_history || {}).points || []) };
+    self_check: check, notes, accuracy: accuracyFromRuns(opts.pastRuns || [], (ctx.analytics.cash_history || {}).points || [], loanMoves(ctx, fc)) };
 }
 
 /** One sentence on a self-check correction: what was actually paid against what was expected, and how far the forecast moves. */
@@ -892,11 +972,17 @@ function factorNote(raw, f, runs, who, what) {
     : `${who} ${Math.round(raw * 100)}% of what it expected; ${what} ${is} scaled to ${Math.round(f * 100)}%, moved only part of the way on ${runs} weeks and never past 60–130%.`;
 }
 
+/** Loan, capital and transfer money by date, less what the forecast does count (a repayment that repeats monthly). */
+function loanMoves(ctx, fc) {
+  const rec = new Set(((fc.drivers || {}).recurring || []).map((x) => keyOf(x.ledger)));
+  return cashEvents(ctx).filter((e) => e.category === 'transfers_loans' && !rec.has(keyOf(e.ledger)));
+}
+
 /**
  * How stored forecasts (forecast_runs) did once their dates passed: for each past run, predicted vs actual cash
  * 7 and 28 days on. The record the forecast earns its trust from.
  */
-function accuracyFromRuns(runs, points) {
+function accuracyFromRuns(runs, points, loans) {
   const cashAt = new Map(points.map((p) => [p.date, num(p.cash)]));
   const out = [];
   for (const run of runs) {
@@ -905,7 +991,11 @@ function accuracyFromRuns(runs, points) {
     for (const h of [7, 28]) {
       const target = dayKey(dayMs(run.run_date) + (h - 1) * DAY);
       if (!cashAt.has(target) || daily[h - 1] == null) continue;
-      out.push({ run_date: run.run_date, horizon_days: h, predicted: r0(daily[h - 1]), actual: r0(cashAt.get(target)), error: r0(daily[h - 1] - cashAt.get(target)) });
+      // Loans and transfers in between aren't what a forecast predicts (it leaves them out), so they aren't its miss.
+      const start = dayMs(run.run_date), fin = (loans || []).reduce((t, e) => t + (e.ms >= start && e.ms < start + h * DAY ? e.amount : 0), 0);
+      const row = { run_date: run.run_date, horizon_days: h, predicted: r0(daily[h - 1]), actual: r0(cashAt.get(target)), error: r0(daily[h - 1] - (cashAt.get(target) - fin)) };
+      if (Math.abs(fin) >= 1) row.loans_and_transfers = r0(fin);
+      out.push(row);
     }
   }
   return out.slice(-20);

@@ -183,18 +183,24 @@ function prepare(book, opts) {
   const analytics = o.analytics || A.computeAnalytics({
     ledgers: book.ledgers, vouchers: book.vouchers, bills: book.bills, overrides: book.overrides || {},
     syncRuns: book.syncRuns || [], diagnostics: book.diagnostics || null, edition: book.edition || null, now,
-    balance_convention: book.balance_convention, priorLedgers: book.priorLedgers || [], itemMaster: book.item_master || [], source: book.source || 'tally'
+    balance_convention: book.balance_convention, priorLedgers: book.priorLedgers || [], itemMaster: book.item_master || [], source: book.source || 'tally',
+    // The same "last 90 days" the Margin page uses: they end where the data ends.
+    dataAsOf: (book.files && book.files.recovered && book.files.recovered.as_at) || book.lastSync || null
   });
   // The books handed to computeAnalytics are already as of today, so ledgers renamed in Tally are already moved
   // (tallyAnalytics.renamedInTally) and it would find none: keep the list asOfToday made, for the data check.
   if (asOf.renamed && asOf.renamed.length && analytics.quality && !(analytics.quality.renamed_in_tally || []).length) analytics.quality.renamed_in_tally = asOf.renamed;
+  // The same for entries Tally's balances prove were deleted: they are already out, so say which.
+  if (asOf.set_aside && asOf.set_aside.length && analytics.quality && !(analytics.quality.set_aside_deleted || []).length) analytics.quality.set_aside_deleted = asOf.set_aside;
   const classes = A.classifyLedgers(ledgers, book.overrides || {}, A.partyRolesFromVouchers(all));
   classes.set(nameKey(A.IMPLIED_SALES), { bucket: 'sales' });
   classes.set(nameKey(A.IMPLIED_PURCHASES), { bucket: 'purchases' });
-  const cls = (name) => (classes.get(name) || classes.get(nameKey(name)) || { bucket: 'unknown' }).bucket;
+  const placed = (name) => classes.get(name) || classes.get(nameKey(name)) || { bucket: 'unknown' };
+  const cls = (name) => placed(name).bucket;
   // Each year's entries by that year's own Tally file (tallyAnalytics.priorClassifier).
   const priorCls = A.priorClassifier(book.priorLedgers, book.overrides || {}, A.partyRolesFromVouchers(all));
-  const clsIn = (name, company) => ((company && priorCls(name, company)) || {}).bucket || cls(name);
+  const placedIn = (name, company) => (company && priorCls(name, company)) || placed(name);
+  const clsIn = (name, company) => placedIn(name, company).bucket || cls(name);
   const bills = A.dedupe(calibrateBills(book.bills || [], all, { now }).bills,
     (b) => (b ? (b.direction || '') + '|' + nameKey(b.party_name) + '|' + nameKey(b.bill_ref) : null));
 
@@ -223,7 +229,7 @@ function prepare(book, opts) {
       if (!e || !e.ledger) continue;
       const a = num(e.amount);
       let bucket = clsIn(e.ledger, v.company_name);
-      if (e.is_party && A.PL_BUCKETS.includes(bucket)) bucket = 'balance_sheet';
+      if (e.is_party && A.PL_BUCKETS.includes(bucket) && !A.placedForSure(placedIn(e.ledger, v.company_name).confidence)) bucket = 'balance_sheet';
       r.lines.push({ ledger: e.ledger, bucket, amount: a, party: !!e.is_party });
       switch (bucket) {
         case 'sales': if (a >= 0) r.sales += a; else r.returns += -a; break;
@@ -232,10 +238,11 @@ function prepare(book, opts) {
         case 'opex': r.opex += -a; break;
         case 'direct_income': r.direct_income += a; break;
         case 'other_income': r.other_income += a; break;
-        case 'tax': if (/\b(tds|tcs)\b/i.test(e.ledger)) break; if (/input/i.test(e.ledger)) r.tax_in += -a; else if (/output/i.test(e.ledger)) r.tax_out += a; else if (a >= 0) r.tax_out += a; else r.tax_in += -a; break;
         default: break;
       }
     }
+    const gst = A.gstOf(r.lines, kind);
+    r.tax_out = gst.out; r.tax_in = gst.in;
     rows.push(r);
   }
   rows.sort((a, b) => a.dt - b.dt);
@@ -289,8 +296,81 @@ function prepare(book, opts) {
     catch (e) { /* keep the bills as they were */ }
     try { const t = require('./billTieOut').tieReceivables(ctx); ctx.bills = t.bills; ctx.billTie = t.summary; }
     catch (e) { /* keep Tally's bills */ }
+    if ((book.source || 'tally') === 'tally' && ((analytics.working_capital || {}).suppliers_tracked_billwise !== false)) {
+      try { const t = require('./billTieOut').tieSuppliers(ctx); ctx.bills = t.bills; ctx.supplierTie = t.summary; }
+      catch (e) { /* keep Tally's bills */ }
+    }
   }
+  moneyByRow(ctx);
+  // What is owed both ways, days to get paid and each customer's row, once, for every answer (billTieOut.tieWorkingCapital).
+  if (o.tieBills !== false) { try { require('./billTieOut').tieWorkingCapital(ctx); } catch (e) { console.error('[books] owed totals failed:', e.message); } }
   return ctx;
+}
+
+/**
+ * What each entry did to the money: r.moved (cash, bank and overdraft, + in), r.from_customers and r.to_suppliers.
+ * Filed by the entry's own lines, the way the cash flow statement does it, not by the voucher's first party line:
+ * a receipt from two customers, or a cash sale with no receipt voucher, counts in full, and moving money between
+ * the business's own accounts (a sweep deposit, a transfer) counts as nothing (23 Dec 2026).
+ */
+function moneyByRow(ctx) {
+  // cash: bank, cash in hand and a sweep deposit. od: overdraft and cash credit. Both are the business's own money accounts.
+  const cashSet = new Set(), od = new Set();
+  for (const l of ctx.ledgers || []) {
+    if (!l || !l.name) continue;
+    const b = ctx.cls(l.name), sweep = /sweep/i.test(l.name) && /deposit/i.test(l.parent || '');
+    if (sweep) { cashSet.add(nameKey(l.name)); continue; }
+    if (isBorrowing(ctx, l)) { if (b === 'bank_od' || b === 'bank' || /\b(o\.?\s?d|o\.?c\.?c|overdraft|cash\s*credit|c\.?c\.?\s*a\/?c)\b/i.test(l.name + ' ' + (l.parent || ''))) od.add(nameKey(l.name)); } else if (b === 'bank' || b === 'cash') cashSet.add(nameKey(l.name));
+  }
+  ctx.moneyAccounts = { cash: cashSet, od };
+  const own = new Set([...cashSet, ...od]);
+  for (const r of ctx.rows) {
+    let moved = 0, cust = 0, sup = 0;
+    const saleKind = r.kind === 'sales' || r.kind === 'credit_note', buyKind = r.kind === 'purchase' || r.kind === 'debit_note';
+    for (const l of r.lines) {
+      if (own.has(nameKey(l.ledger)) || (!l.party && (l.bucket === 'bank' || l.bucket === 'cash' || l.bucket === 'bank_od'))) { moved += -l.amount; continue; }
+      if (l.bucket === 'debtor' || l.bucket === 'sales' || l.bucket === 'direct_income' || (l.bucket === 'tax' && saleKind)) cust += l.amount;
+      else if (l.bucket === 'creditor' || l.bucket === 'purchases' || l.bucket === 'stock' || (l.bucket === 'tax' && buyKind)) sup += -l.amount;
+    }
+    const cash = Math.abs(moved) >= 0.5;
+    r.moved = cash ? moved : 0; r.from_customers = cash ? cust : 0; r.to_suppliers = cash ? sup : 0;
+    // One voucher for several parties: its amount is the money that moved, not the first party's share.
+    if (cash && (r.kind === 'receipt' || r.kind === 'payment') && new Set(r.lines.filter((l) => l.bucket === 'debtor' || l.bucket === 'creditor' || l.party).map((l) => nameKey(l.ledger))).size > 1) r.total = Math.abs(moved);
+  }
+}
+/** What customers pay in a usual month, counter sales included: the same closed months the Pulse Score averages sales over. */
+function monthlyReceipts(ctx) {
+  const pnl = ((ctx.analytics || {}).pnl || []).filter((r) => !r.provisional && !r.partial_start && num(r.net_sales) > 0).slice(-6);
+  const whole = pnl.filter((r) => !r.costs_incomplete), months = new Set((whole.length ? whole : pnl).map((r) => r.month));
+  if (!months.size) return null;
+  let t = 0;
+  for (const r of ctx.rows) if (months.has(r.day.slice(0, 7))) t += num(r.from_customers);
+  return Math.max(0, Math.round(t / months.size));
+}
+/** Who an entry's money came from (receipts: customers) or went to (payments): [[name, amount]], every party on it. */
+function moneyParts(r, measure, anyParty) {
+  if (!r.moved) return [];
+  const inn = measure === 'receipts', out = [];
+  const whole = inn ? r.from_customers : r.to_suppliers + (r.moved < 0 ? Math.max(0, -(r.moved - r.from_customers + r.to_suppliers)) : 0);
+  let named = 0;
+  for (const l of r.lines) if (l.bucket === (inn ? 'debtor' : 'creditor')) { const a = inn ? l.amount : -l.amount; named += a; if (Math.abs(a) >= 0.5) out.push([l.ledger, a]); }
+  const rest = whole - named;
+  if (Math.abs(rest) >= 0.5) out.push([r.party || (inn ? '(cash sales)' : (r.lines.slice().sort((x, y) => x.amount - y.amount)[0] || {}).ledger) || '(no party)', rest]);
+  // Asked about someone who isn't a customer (a partner putting money in): their receipt still answers.
+  if (anyParty && inn && !out.length && r.kind === 'receipt' && r.moved > 0 && r.party) return [[r.party, r.moved]];
+  return out;
+}
+/** Money one party paid (sign 1) or was paid (sign -1) in these rows: their own lines on entries that moved cash. */
+function partyMoney(rows, key, sign) {
+  const out = [];
+  for (const r of rows) {
+    if (!r.moved) continue;
+    let a = 0;
+    for (const l of r.lines) if (norm(l.ledger) === key) a += sign * l.amount;
+    if (Math.abs(a) < 0.5 && norm(r.party) === key && Math.sign(r.moved) === sign && !r.lines.some((l) => norm(l.ledger) === key)) a = Math.abs(r.moved);
+    if (a > 0.5) out.push({ r, dt: r.dt, amount: a });
+  }
+  return out;
 }
 
 function inPeriod(r, per) { return r.dt >= per.from && r.dt <= per.to; }
@@ -323,9 +403,12 @@ function sumRows(rows) {
     t.direct_income += r.direct_income; t.other_income += r.other_income; t.tax_out += r.tax_out; t.tax_in += r.tax_in;
     if (r.kind === 'sales') { t.sales_incl_gst += r.total; t.invoices++; if (r.party) t.customers.add(norm(r.party)); }
     if (r.kind === 'credit_note') t.sales_incl_gst -= r.total;
-    // Money from customers only: loan drawdowns, transfers and capital also arrive as Receipt vouchers.
-    if (r.kind === 'receipt') { if (r.partyBucket === 'debtor') t.receipts += r.total; else t.other_receipts += r.total; }
-    if (r.kind === 'payment') { t.payments += r.total; if (r.partyBucket === 'creditor') t.vendor_payments += r.total; }
+    // Money that moved, from the entry's own lines (moneyByRow): received less paid is the change in cash.
+    if (r.moved) {
+      const rest = r.moved - r.from_customers + r.to_suppliers;
+      t.receipts += r.from_customers; t.vendor_payments += r.to_suppliers;
+      t.payments += r.to_suppliers; if (rest > 0) t.other_receipts += rest; else if (r.moved < 0) t.payments += -rest;   // a receipt short by TDS isn't money paid out
+    }
   }
   t.net_sales = t.sales - t.returns;
   t.gross = t.net_sales + t.direct_income - t.purchases - t.direct;
@@ -350,13 +433,17 @@ function summary(ctx, args) {
     running_costs: inr(t.opex),
     profit: inr(t.net) + ' (' + pctStr(pctOf(t.net, t.net_sales)) + ' of sales, before stock change)',
     money_received_from_customers: inr(t.receipts),
-    other_money_in: inr(t.other_receipts) + ' (loans, transfers, capital and other receipts not from a customer)',
+    other_money_in: inr(t.other_receipts) + ' (loans, transfers from others, capital and other money not from a customer; moves between your own accounts aren\'t counted)',
     money_paid_out: inr(t.payments) + ' (of which ' + inr(t.vendor_payments) + ' to suppliers)',
     sales_invoices: t.invoices,
     customers_billed: t.customers.size,
     average_invoice: t.invoices ? inr(t.sales / t.invoices) : null,
     gst_on_sales_less_gst_on_purchases: inr(t.tax_out - t.tax_in)
   };
+  if (noGstOnSales(ctx) && t.net_sales > 0 && Math.abs(t.tax_out) < 1) {
+    delete out.gst_on_sales_less_gst_on_purchases;
+    out.gst = `No GST is charged on sales in ${SRC(ctx)}.` + (t.tax_in >= 1 ? ` GST paid on purchases, kept apart in the books: ${inr(t.tax_in)}. This is not a refund due.` : '');
+  }
   // The whole synced year: Tally's stock change is known, so give the profit after it too.
   const P = ctx.analytics.period || {};
   if (P.from && per.fromISO <= P.from && per.toISO >= P.to && P.net_profit_after_stock != null) {
@@ -367,7 +454,7 @@ function summary(ctx, args) {
     out.by_month = months.map((mk) => {
       const m = sumRows(rows.filter((r) => r.mk === mk));
       const pm = (ctx.analytics.pnl || []).find((x) => x.month === mk) || {};
-      return { month: monthLabel(mk), sales: inr(m.net_sales), gross_margin: pctStr(pctOf(m.gross, m.net_sales)), profit: inr(m.net), note: pm.costs_incomplete ? 'costs not fully booked' : pm.provisional ? 'in progress' : undefined };
+      return { month: monthLabel(mk), sales: inr(m.net_sales), gross_margin_before_stock_change: pctStr(pctOf(m.gross, m.net_sales)), profit: inr(m.net), note: pm.costs_incomplete ? 'costs not fully booked' : pm.provisional ? 'in progress' : undefined };
     });
   }
   // Same length of time just before, when the books cover it.
@@ -431,7 +518,7 @@ function breakdown(ctx, args) {
   let costMissing = 0;
   for (const r of ctx.rows) {
     if (!inPeriod(r, per)) continue;
-    if (fParty && !fParty(r.party)) continue;
+    if (fParty && measure !== 'receipts' && measure !== 'payments' && !fParty(r.party)) continue;
     if (fBranch && !fBranch(r.branch || 'Main')) continue;
     if (itemLevel) {
       const sign = buySide ? (r.kind === 'debit_note' ? -1 : r.kind === 'purchase' ? 1 : 0) : (r.kind === 'credit_note' ? -1 : r.kind === 'sales' ? 1 : 0);
@@ -451,10 +538,14 @@ function breakdown(ctx, args) {
       }
       continue;
     }
+    if ((measure === 'receipts' || measure === 'payments') && by !== 'ledger') {
+      for (const [name, amt] of moneyParts(r, measure, !!fParty)) { if (fParty && !fParty(name)) continue; add(by === 'party' ? name : keyOf(r), amt, 1); }
+      continue;
+    }
     const lineMeasure = by === 'ledger' || measure === 'ledger';
     if (lineMeasure) {
       for (const l of r.lines) {
-        if (l.party) continue;
+        if (l.party && !A.PL_BUCKETS.includes(l.bucket)) continue;
         let v = null;
         if (measure === 'ledger') { if (fLedger(l.ledger) && (l.bucket !== 'tax' || /\b(tds|tcs|gst|tax)\b/i.test(a.ledger))) v = -l.amount; }
         else if (fLedger && !fLedger(l.ledger)) continue;
@@ -463,7 +554,7 @@ function breakdown(ctx, args) {
         else if (measure === 'direct_costs' && l.bucket === 'direct_expense') v = -l.amount;
         else if (measure === 'purchases' && l.bucket === 'purchases') v = -l.amount;
         else if ((measure === 'sales' || measure === 'returns') && l.bucket === 'sales') v = measure === 'sales' ? l.amount : (l.amount < 0 ? -l.amount : 0);
-        else if (measure === 'gst' && l.bucket === 'tax' && !/\b(tds|tcs)\b/i.test(l.ledger)) v = l.amount;
+        else if (measure === 'gst' && (r.tax_out || r.tax_in) && l.bucket === 'tax' && !A.NOT_GST.test(l.ledger)) v = l.amount;
         if (v == null) continue;
         add(keyOf(r, l.ledger), v, 1);
       }
@@ -478,8 +569,6 @@ function breakdown(ctx, args) {
       case 'expenses': v = r.opex + r.direct; if (!v) continue; break;
       case 'running_costs': v = r.opex; if (!v) continue; break;
       case 'direct_costs': v = r.direct; if (!v) continue; break;
-      case 'receipts': if (r.kind !== 'receipt' || (r.partyBucket !== 'debtor' && !fParty)) continue; v = r.total; break;
-      case 'payments': if (r.kind !== 'payment') continue; v = r.total; break;
       case 'gst': v = r.tax_out - r.tax_in; if (!v) continue; break;
       default: continue;
     }
@@ -537,7 +626,7 @@ function findEntries(ctx, args) {
   const numQ = a.number ? norm(a.number) : null;
   let hits = ctx.rows.filter((r) => inPeriod(r, per)
     && (!kset || kset.includes(r.kind))
-    && (!fParty || fParty(r.party))
+    && (!fParty || fParty(r.party) || r.lines.some((l) => (l.party || l.bucket === 'debtor' || l.bucket === 'creditor') && fParty(l.ledger)))
     && (!fLedger || r.lines.some((l) => fLedger(l.ledger)))
     && (!fItem || r.items.some((it) => fItem(it.item)))
     && (!fText || fText((r.narration || '') + ' ' + (r.party || '') + ' ' + (r.number || '')))
@@ -651,6 +740,20 @@ function dailySales90(ctx) {
   return t.net_sales > 0 ? t.net_sales / 90 : ctx.avgMonthlySales / 30;
 }
 
+/** What customers are billed a day, GST included: what they owe and pay includes it (the base "days to get paid" uses). */
+function dailyBilled90(ctx) {
+  const b = num(((ctx.analytics || {}).working_capital || {}).billed_90d);
+  return b > 0 ? b / 90 : dailySales90(ctx);
+}
+
+/** Open customer bills Tally holds no credit period for: due the day they were made. null when there are none. */
+function noCreditPeriod(ctx, match) {
+  const day = (d) => { const t = A.parseDate(d); return t ? t.getTime() : null; };
+  const all = (ctx.bills || []).filter((b) => b.direction === 'receivable' && !b.advance && Math.abs(num(b.closing_balance)) >= 1 && (!match || match(b.party_name)));
+  const none = all.filter((b) => !b.due_date || (day(b.bill_date) !== null && day(b.bill_date) === day(b.due_date)));
+  return none.length ? { count: none.length, of: all.length, amount: none.reduce((t, b) => t + Math.abs(num(b.closing_balance)), 0) } : null;
+}
+
 function moneyOwed(ctx, args) {
   const a = args || {};
   const dir = /pay|owe them|vendor|supplier/i.test(a.direction || '') ? 'payable' : 'receivable';
@@ -663,7 +766,7 @@ function moneyOwed(ctx, args) {
   const top = Math.max(1, Math.min(25, parseInt(a.top, 10) || 10));
   const wc = ctx.analytics.working_capital || {};
   const out = {
-    source: sourceLine(ctx) + ' Bill-wise outstanding as of the last sync.',
+    source: sourceLine(ctx) + (dir === 'payable' && wc.suppliers_tracked_billwise === false && isTallyBook(ctx) ? ' From each supplier\'s ledger balance as of the last sync.' : ' Bill-wise outstanding as of the last sync.'),
     direction: dir === 'payable' ? 'what you owe vendors' : 'what customers owe you',
     total: inr(total), overdue: inr(overdue) + (total ? ' (' + pctStr(pctOf(overdue, total)) + ')' : ''),
     parties: parties.length,
@@ -673,6 +776,10 @@ function moneyOwed(ctx, args) {
     largest: parties.slice(0, top).map((g) => ({ [dir === 'payable' ? 'vendor' : 'customer']: g.party, owed: inr(g.total), overdue: inr(g.overdue), oldest_bill_days_late: g.oldest, bills: g.bills })),
     most_overdue: parties.filter((g) => g.overdue > 0).sort((x, y) => y.overdue - x.overdue).slice(0, 5).map((g) => ({ name: g.party, overdue: inr(g.overdue), oldest_days_late: g.oldest }))
   };
+  if (dir === 'receivable' && isTallyBook(ctx)) {
+    const n = noCreditPeriod(ctx, a.party ? matcher(a.party) : null);
+    if (n) out.how_late_is_counted = `${n.count} of ${n.of} open bills (${inr(n.amount)}) have no credit period in Tally, so they count as late from the bill date. With a credit period set on the customer in Tally, only bills past it would be late.`;
+  }
   if (nonTrade.length) {
     const L = require('./cashFlowModel').NON_TRADE_LABEL, by = new Map();
     for (const b of nonTrade) by.set(b.kind, (by.get(b.kind) || 0) + b.amount);
@@ -696,8 +803,8 @@ function moneyOwed(ctx, args) {
   }
   if (dir === 'receivable') {
     if (wc.dso_days != null) out.days_to_get_paid = Math.round(wc.dso_days) + ' days on average (last 90 days of sales)';
-    const d = dailySales90(ctx);
-    if (d > 0) out.what_faster_collection_frees = 'Every 10 days faster that customers pay frees about ' + inr(d * 10) + ' of cash (based on ' + inr(d) + ' of sales a day over the last 90 days).';
+    const d = dailyBilled90(ctx);
+    if (d > 0) out.what_faster_collection_frees = 'Every 10 days faster that customers pay frees about ' + inr(d * 10) + ' of cash (based on ' + inr(d) + ' billed a day, GST included, over the last 90 days).';
   } else if (wc.dpo_days != null) out.days_you_take_to_pay = Math.round(wc.dpo_days) + ' days on average';
   else if (wc.suppliers_tracked_billwise === false) {
     const led = supplierLedgerBills(ctx);
@@ -782,7 +889,8 @@ function partyProfile(ctx, args) {
     const bills = billRows(ctx, 'receivable').filter((b) => norm(b.party) === key);
     const owed = bills.reduce((s, b) => s + b.amount, 0);
     const receipts = mine.filter((r) => r.kind === 'receipt');
-    const lastRec = receipts[receipts.length - 1];
+    const paidIn = partyMoney(ctx.rows, key, 1);
+    const lastIn = paidIn[paidIn.length - 1], lastRec = lastIn && lastIn.r;
     const cust = (ctx.analytics.customers || []).find((c) => norm(c.party) === key);
     const tallyBook = isTallyBook(ctx);
     out.owes_you = {
@@ -790,8 +898,8 @@ function partyProfile(ctx, args) {
       oldest_bill_days_late: bills.reduce((m, b) => Math.max(m, b.late), 0),
       ageing: ageing(bills),
       open_bills: bills.sort((x, y) => y.late - x.late).slice(0, 8).map((b) => ({ bill: b.ref, dated: dayStr(b.date, true), amount: inr(b.amount), days_late: b.late > 0 ? b.late : 0 })),
-      paid_you_this_fy: inr(receipts.filter((r) => inPeriod(r, fy)).reduce((s, r) => s + r.total, 0)),
-      last_payment: lastRec ? { date: dayStr(lastRec.dt, true), amount: inr(lastRec.total) } : null,
+      paid_you_this_fy: inr(paidIn.filter((x) => inPeriod(x, fy)).reduce((s, x) => s + x.amount, 0)),
+      last_payment: lastIn ? { date: dayStr(lastIn.dt, true), amount: inr(lastIn.amount) } : null,
       days_to_pay: cust && cust.dso_days != null ? Math.round(cust.dso_days) + ' days (last 90 days)' : null
     };
     if (!tallyBook) {
@@ -817,8 +925,8 @@ function partyProfile(ctx, args) {
       g.qty += s * num(it.qty); g.value += s * val; items.set(it.item, g);
     }
     const bills = billRows(ctx, 'payable').filter((b) => norm(b.party) === key);
-    const paid = mine.filter((r) => r.kind === 'payment');
-    const lastPaid = paid[paid.length - 1];
+    const paid = partyMoney(ctx.rows, key, -1);
+    const lastOut = paid[paid.length - 1], lastPaid = lastOut && lastOut.r;
     out.as_vendor = {
       bought_this_fy: inr(t.purchases + t.direct + t.opex),
       bills: purchases.filter((r) => r.kind === 'purchase').length,
@@ -828,8 +936,8 @@ function partyProfile(ctx, args) {
       overdue: inr(bills.filter((b) => b.late > 0).reduce((s, b) => s + b.amount, 0)),
       // Bill by bill, the way a customer's invoices are listed (1 Nov 2026: "I can't list each bill").
       open_bills: bills.slice().sort((x, y) => y.late - x.late).slice(0, 8).map((b) => ({ bill: b.ref, dated: dayStr(b.date, true), amount: inr(b.amount), days_late: b.late > 0 ? b.late : 0 })),
-      paid_them_this_fy: inr(paid.filter((r) => inPeriod(r, fy)).reduce((s, r) => s + r.total, 0)),
-      last_paid: lastPaid ? { date: dayStr(lastPaid.dt, true), amount: inr(lastPaid.total) } : null
+      paid_them_this_fy: inr(paid.filter((x) => inPeriod(x, fy)).reduce((s, x) => s + x.amount, 0)),
+      last_paid: lastOut ? { date: dayStr(lastOut.dt, true), amount: inr(lastOut.amount) } : null
     };
     // Zoho Books: which bill the last payment cleared (Tally vouchers carry no link, so nothing changes there).
     if (lastPaid && lastPaid.settles && out.as_vendor.last_paid) out.as_vendor.last_paid.cleared = clearedLine(lastPaid);
@@ -842,6 +950,11 @@ function partyProfile(ctx, args) {
   return out;
 }
 
+/** "Cash" on a counter sale is many buyers, not one. */
+function isCounter(ctx, party) {
+  const b = ctx.cls(party);
+  return b === 'cash' || b === 'bank' || norm(party) === norm('(no party)') || /^(cash|cash (sales?|a\/?c|account)|counter sales?|walk.?in.*)$/i.test(String(party || '').trim());
+}
 function byNet(rows) {
   const m = new Map();
   for (const r of rows) {
@@ -892,7 +1005,9 @@ function products(ctx, args) {
   const a = args || {};
   const per = resolvePeriod(a.period || 'this_fy', ctx.now);
   const stats = productStats(ctx, per);
-  if (!stats.length) return { source: sourceLine(ctx), note: ctx.rows.some((r) => r.items.length) ? 'No items sold in ' + per.label + '.' : SRC(ctx) + ' hasn\'t sent item lines yet, so product figures aren\'t available.' };
+  if (!stats.length) return { source: sourceLine(ctx), note: ctx.rows.some((r) => r.items.length) ? 'No items sold in ' + per.label + '.' : isTallyBook(ctx) && ctx.rows.some((r) => r.kind === 'sales')
+    ? 'The sales entries in Tally carry no items or quantities, only amounts, so there are no product figures to give. They appear once sales are entered with stock items.'
+    : SRC(ctx) + ' hasn\'t sent item lines yet, so product figures aren\'t available.' };
   const fmt = (s) => ({ item: s.g.item, sold: Math.round(s.g.qty).toLocaleString('en-IN') + (s.g.unit ? ' ' + s.g.unit.toLowerCase() : ''), sales: inr(s.g.value), avg_price: s.price != null ? inr(s.price) : null, avg_cost: s.cost != null ? inr(s.cost) : null, margin: s.margin != null ? inr(s.margin) : null, margin_pct: s.marginPct != null ? pctStr(s.marginPct) : null, flags: s.flags.length ? s.flags : undefined });
 
   if (a.name) {
@@ -949,6 +1064,14 @@ function products(ctx, args) {
     source: sourceLine(ctx), period: per.label, sorted_by: sort,
     items_sold: stats.length, total_item_sales: inr(total),
     overall_item_margin: mv ? inr(mk) + ' (' + pctStr(pctOf(mk, mv)) + ') on ' + inr(mv) + ' of sales with a known cost' : null,
+    // Goods bought against goods sold only. The business's own gross margin also carries freight and items without a cost.
+    whole_business_gross_margin: (() => {
+      const y = resolvePeriod('this_fy', ctx.now), p = (ctx.analytics || {}).period;
+      const g = p && (p.gross_margin_pct_after_stock != null ? p.gross_margin_pct_after_stock : p.gross_margin_pct_pre_stock);
+      if (g == null || per.label !== y.label) return undefined;
+      const rest = total - mv;
+      return pctStr(g) + ' this year, with freight and other direct costs' + (rest >= 1 ? ` and the ${inr(rest)} of items with no known cost` : '') + ' counted. Quote this one for how the business earns; the item margin only compares items.';
+    })(),
     items: list.slice(0, top).map(fmt),
     items_with_cost: stats.filter((s) => s.margin != null).length,
     left_out_as_small: /margin_pct$/.test(sort) && stats.some((s) => s.marginPct != null && !big(s))
@@ -1017,6 +1140,16 @@ function ledgerTie(ctx) {
   return { from, money, all };
 }
 
+/** Sales this year, and not a rupee of output GST on them: a composition dealer, exempt goods, or GST never booked. */
+function noGstOnSales(ctx) {
+  if (ctx._noGst !== undefined) return ctx._noGst;
+  const from = isoDay(resolvePeriod('this_fy', ctx.now).from);
+  let sales = 0, out = 0;
+  for (const r of ctx.rows) if (r.day >= from) { sales += r.sales; out += Math.abs(r.tax_out); }
+  return (ctx._noGst = sales > 0 && out < 1);
+}
+const compositionSales = (ctx) => ctx.rows.some((r) => r.sales > 0 && r.lines.some((l) => l.bucket === 'sales' && /composition/i.test(l.ledger)));
+
 function cashAndDebt(ctx) {
   const an = ctx.analytics;
   // The same reading of balance signs as the Margin page (the books' declared convention when the data can't tell).
@@ -1035,7 +1168,7 @@ function cashAndDebt(ctx) {
   for (const l of ctx.ledgers) {
     const b = ctx.cls(l.name);
     const sweep = /sweep/i.test(l.name) && /deposit/i.test(l.parent || '');
-    if (isLoan(l) && !sweep) { const bal = balanceOf(l); if (bal && Math.abs(bal.v) >= 1) loans.push({ name: l.name, group: l.parent, owed: -bal.v, how: bal.how }); continue; }
+    if (isLoan(l) && !sweep) { const bal = balanceOf(l); if (b === 'bank' && bal && bal.v >= 1) { cashL.push({ name: l.name, balance: bal.v, how: bal.how }); continue; } if (bal && Math.abs(bal.v) >= 1) loans.push({ name: l.name, group: l.parent, owed: -bal.v, how: bal.how }); continue; }
     if (b === 'bank' || b === 'cash' || sweep) { const bal = balanceOf(l); if (bal && Math.abs(bal.v) >= 1) cashL.push({ name: l.name, balance: bal.v, how: bal.how }); }
   }
   cashL.sort((x, y) => y.balance - x.balance);
@@ -1044,7 +1177,7 @@ function cashAndDebt(ctx) {
   const interest = new Map();
   for (const r of ctx.rows) {
     if (!inPeriod(r, fy)) continue;
-    for (const l of r.lines) if (/interest/i.test(l.ledger) && (l.bucket === 'opex' || l.bucket === 'direct_expense' || l.bucket === 'other_income')) interest.set(l.ledger, (interest.get(l.ledger) || 0) - l.amount);
+    for (const l of r.lines) if (/interest/i.test(l.ledger) && !A.TAX_INTEREST.test(l.ledger) && (l.bucket === 'opex' || l.bucket === 'direct_expense' || l.bucket === 'other_income')) interest.set(l.ledger, (interest.get(l.ledger) || 0) - l.amount);
   }
   // An interest ledger filed under income in Tally ("INTEREST ON OD" in Indirect Incomes) is still a cost when
   // money goes out on it. Count it when it's a net cost this year; real interest earned (sweep interest) stays out.
@@ -1061,7 +1194,9 @@ function cashAndDebt(ctx) {
     source: sourceLine(ctx),
     cash_and_bank_total: an.cash ? inr(an.cash.total) : inr(cashL.reduce((s, c) => s + c.balance, 0)),
     accounts: cashL.slice(0, 10).map((c) => ({ account: c.name, balance: inr(c.balance) })),
-    loans_and_overdraft: loans.slice(0, 8).map((x) => ({ account: x.name, owed: inr(x.owed), group: x.group || undefined, worked_out_as: x.how === 'Tally' ? undefined : 'opening balance + this year\'s entries' })),
+    loans_and_overdraft: loans.filter((x) => x.owed >= 1).slice(0, 8).map((x) => ({ account: x.name, owed: inr(x.owed), group: x.group || undefined, worked_out_as: x.how === 'Tally' ? undefined : 'opening balance + this year\'s entries' })),
+    // A loan account that stands the other way round (more paid into it than was borrowed) is owed to the business.
+    ...(loans.some((x) => x.owed <= -1) ? { owed_to_you_on_loan_accounts: loans.filter((x) => x.owed <= -1).slice(0, 8).map((x) => ({ account: x.name, amount: inr(-x.owed) })) } : {}),
     total_borrowed: loans.length ? inr(loans.reduce((s, x) => s + Math.max(0, x.owed), 0)) : inr(0),
     interest_paid_this_fy: inr(interestTotal),
     interest_by_ledger: [...interest.entries()].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, v]) => ({ ledger: k, amount: inr(v) }))
@@ -1069,11 +1204,16 @@ function cashAndDebt(ctx) {
   // The same figures as numbers, for Margyn Watch's day-on-day comparisons. Not enumerable, so tool answers are unchanged.
   Object.defineProperty(out, 'raw', { enumerable: false, value: {
     cash: an.cash ? num(an.cash.total) : cashL.reduce((s, c) => s + c.balance, 0),
-    borrowed: loans.reduce((s, x) => s + Math.max(0, x.owed), 0), interest_this_fy: interestTotal } });
+    borrowed: loans.reduce((s, x) => s + Math.max(0, x.owed), 0), lent: loans.reduce((s, x) => s + Math.max(0, -x.owed), 0), interest_this_fy: interestTotal } });
   if (lastGst) {
     const [y, m] = lastGst.month.split('-').map(Number);
     const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));
     out.gst_estimate = { month: monthLabel(lastGst.month), output_tax: inr(lastGst.output_tax), input_tax: inr(lastGst.input_tax), net_payable: inr(lastGst.net_payable_estimate), usual_due_date: dayStr(due, true), note: `Estimate from the tax ledgers in ${SRC(ctx)}, not the GST portal. Your CA files the actual return.` };
+  }
+  if (isTallyBook(ctx) && noGstOnSales(ctx) && (an.gst_estimate || []).some((g) => Math.abs(num(g.input_tax)) >= 1)) {
+    const paid = (an.gst_estimate || []).filter((g) => g.month >= isoDay(fy.from).slice(0, 7)).reduce((s, g) => s + num(g.input_tax), 0);
+    delete out.gst_estimate;
+    out.gst = `No GST is charged on sales in Tally this year (${compositionSales(ctx) ? 'they are booked as composition sales' : 'nothing is booked to an output tax ledger'}), so Margyn can't estimate GST payable; don't read this as ₹0 due or as a refund.` + (paid >= 1 ? ` GST on purchases booked to tax ledgers this year: ${inr(paid)}.` : '') + ' Your CA has the figure for the return.';
   }
   if (!isTallyBook(ctx)) {
     // Zoho Books / Odoo with no GST on any entry this year: say so, never "GST payable ₹0" (31 Oct: the test org isn't GST-registered).
@@ -1117,12 +1257,32 @@ function cashAndDebt(ctx) {
 const SEV = { high: 3, medium: 2, low: 1 };
 
 /** Customers who paid in the last `days` days: nameKey -> their latest receipt. */
+/**
+ * Last month's GST: the books' estimate, less what has gone out as GST since the month began. One figure for the
+ * alert and the update's "this week" line; paid means it stops being asked for.
+ */
+function gstDue(ctx) {
+  if (noGstOnSales(ctx)) return null;
+  const mk = isoDay(ctx.today).slice(0, 7);
+  const g = ((ctx.analytics || {}).gst_estimate || []).filter((x) => x.month < mk).slice(-1)[0];
+  if (!g || !(num(g.net_payable_estimate) > 0)) return null;
+  const [y, m] = g.month.split('-').map(Number);
+  const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));
+  if (isoDay(due).slice(0, 7) !== mk) return null;   // an older month: nothing newer in the books to go by
+  const { cashEvents } = require('./cashFlowModel');
+  const paid = cashEvents(ctx, ctx.rows.filter((r) => r.mk === mk && r.dt <= ctx.today), { overdraft: true })
+    .filter((e) => e.category === 'tax' && e.amount < 0 && !A.NOT_GST.test(e.ledger || '')).reduce((t, e) => t - e.amount, 0);
+  const estimate = num(g.net_payable_estimate);
+  return { month: g.month, estimate, paid, left_to_pay: Math.max(0, estimate - paid), due, days_left: Math.round((due - ctx.today) / DAY) };
+}
 function recentReceipts(ctx, days) {
   const from = addDays(ctx.today, -days), out = new Map();
   for (const r of ctx.rows) {
-    if (r.kind !== 'receipt' || !r.party || r.dt < from) continue;
-    const k = norm(r.party), p = out.get(k);
-    if (!p || r.dt > p.dt) out.set(k, { dt: r.dt, amount: r.total });
+    if (r.dt < from || !r.moved) continue;
+    // Every customer on the receipt, not only the first one named.
+    const by = new Map();
+    for (const l of r.lines) if (l.bucket === 'debtor') { const k = norm(l.ledger); by.set(k, (by.get(k) || 0) + l.amount); }
+    for (const [k, a] of by) { if (a < 0.5) continue; const p = out.get(k); if (!p || r.dt > p.dt) out.set(k, { dt: r.dt, amount: a }); else if (r.day === isoDay(p.dt)) p.amount += a; }
   }
   return out;
 }
@@ -1153,7 +1313,7 @@ function insights(ctx) {
   const recvParties = byParty(recvBills);
   const recvTotal = recvBills.reduce((s, b) => s + b.amount, 0);
   const recvOver = recvBills.filter((b) => b.late > 0).reduce((s, b) => s + b.amount, 0);
-  const daily = dailySales90(ctx);
+  const daily = dailyBilled90(ctx);
 
   // Sync freshness first: everything else depends on it.
   if (ctx.lastSync) {
@@ -1239,7 +1399,7 @@ function insights(ctx) {
   // Concentration.
   const ranked = byNet(ctx.rows.filter((r) => inPeriod(r, fy)));
   const totNet = ranked.reduce((s, g) => s + g.net, 0);
-  if (ranked.length && totNet > 0) {
+  if (ranked.length && totNet > 0 && !isCounter(ctx, ranked[0].party)) {
     const s1 = pctOf(ranked[0].net, totNet), s5 = pctOf(ranked.slice(0, 5).reduce((s, g) => s + g.net, 0), totNet);
     if (s1 >= 15 || s5 >= 50) {
       const owes = recvParties.find((g) => norm(g.party) === norm(ranked[0].party));
@@ -1332,15 +1492,11 @@ function insights(ctx) {
     action: 'Check the unit on this item in ' + SRC(ctx) + '.', ask: `Tell me about ${s.g.item}` });
 
   // GST due.
-  const cur = isoDay(ctx.today).slice(0, 7);
-  const lastGst = (an.gst_estimate || []).filter((g) => g.month < cur).slice(-1)[0];
-  if (lastGst && num(lastGst.net_payable_estimate) >= M / 2) {
-    const [y, m] = lastGst.month.split('-').map(Number);
-    const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));
-    const left = Math.round((due - ctx.today) / DAY);
-    if (left >= 0 && left <= 20) push({ key: 'gst:' + lastGst.month, kind: 'gst_due', severity: left <= 7 ? 'high' : 'medium', impact: num(lastGst.net_payable_estimate),
-      title: `GST for ${monthLabel(lastGst.month)} looks like about ${inr(lastGst.net_payable_estimate)}, usually due ${dayStr(due)}.`,
-      detail: 'Estimate from your ' + SRC(ctx) + ' tax ledgers (output less input). Your CA\'s return is the real figure.',
+  const gd = gstDue(ctx);
+  if (gd && gd.left_to_pay >= M / 2) {
+    if (gd.days_left >= 0 && gd.days_left <= 20) push({ key: 'gst:' + gd.month, kind: 'gst_due', severity: gd.days_left <= 7 ? 'high' : 'medium', impact: gd.left_to_pay,
+      title: `GST for ${monthLabel(gd.month)} looks like about ${inr(gd.left_to_pay)}${gd.paid ? ' still to pay' : ''}, usually due ${dayStr(gd.due)}.`,
+      detail: (gd.paid ? `${inr(gd.paid)} of about ${inr(gd.estimate)} has been paid this month. ` : '') + 'Estimate from your ' + SRC(ctx) + ' tax ledgers (output less input). Your CA\'s return is the real figure.',
       action: 'Keep the cash ready.', ask: 'How much GST do I owe?' });
   }
 
@@ -1501,8 +1657,9 @@ function branchTable(ctx) {
 
 function concentration(ctx) {
   const fy = resolvePeriod('this_fy', ctx.now);
-  const ranked = byNet(ctx.rows.filter((r) => inPeriod(r, fy)));
-  const tot = ranked.reduce((s, g) => s + g.net, 0);
+  const ranked = byNet(ctx.rows.filter((r) => inPeriod(r, fy))).filter((g) => !isCounter(ctx, g.party));
+  if (!ranked.length) return null;
+  const tot = byNet(ctx.rows.filter((r) => inPeriod(r, fy))).reduce((s, g) => s + g.net, 0);
   if (!tot) return null;
   const share = (n) => pctOf(ranked.slice(0, n).reduce((s, g) => s + g.net, 0), tot);
   return { customers: ranked.length, top1: { party: ranked[0].party, share_pct: share(1) }, top5_pct: share(5), top10_pct: share(10) };
@@ -1529,8 +1686,9 @@ function buildInsights(book, analytics, opts) {
 }
 
 module.exports = {
+  noCreditPeriod, monthlyReceipts,
   inr, pctStr, dayStr, resolvePeriod, PERIODS, MEASURES, GROUPS,
   prepare, summary, breakdown, findEntries, moneyOwed, partyProfile, products, cashAndDebt, ledgerTie, isBorrowing, insights, attention, openingRead,
   buildInsights, kitsTable, branchTable, concentration, quietCustomers, matcher, branchOf, kindOf, niceName,
-  billRows, dailySales90, lateRanking, recentReceipts
+  billRows, dailySales90, lateRanking, recentReceipts, gstDue
 };

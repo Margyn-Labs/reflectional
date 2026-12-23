@@ -48,7 +48,7 @@
     payables_vital: {
       label: 'Payables Due (vital)', aliases: ['payables score', 'payables due score'],
       what: 'Bills due in the next 30 days against the money you will have in them.',
-      formula: 'Cover = (cash + undrawn overdraft + collections in a month) ÷ payables due in 30 days. Collections in a month = what customers owe that is not over 90 days late, capped at one month of sales. Score = 100 at cover of 1.5 or more, 0 at 0.5 or less, in between (cover − 0.5) × 100. Nothing due scores 100.',
+      formula: 'Cover = (cash + undrawn overdraft + collections in a month) ÷ payables due in 30 days. Collections in a month = what customers owe that is not over 90 days late, or what they pay in a usual month if that is more, capped at one month of sales. Score = 100 at cover of 1.5 or more, 0 at 0.5 or less, in between (cover − 0.5) × 100. Nothing due scores 100.',
       notes: ['Readings saved before 12 Oct 2026 used payables ÷ cash alone (half your cash or more scored 0), which scored any business that pays its bills from collections at 0.'],
       inputs: ['paySoon', 'cash'], weight: 'Payables Due (30d)',
       code: '15-scoring.js scorePayables', page: 'payables'
@@ -120,7 +120,7 @@
       what: 'What you make on each item.',
       formula: 'Margin per unit = average selling price − average purchase cost. Margin % = margin ÷ selling price. For kits you assemble, cost = the cost of their parts from Manufacturing Journals.',
       inputs: [],
-      notes: ['A unit mix-up (bought by the box, sold by the piece) shows as a huge or negative margin; Margyn flags those.'],
+      notes: ['It compares items on purchase cost only. Freight, other direct costs and items with no known cost are left out, so it reads higher than the business\'s gross margin.', 'A unit mix-up (bought by the box, sold by the piece) shows as a huge or negative margin; Margyn flags those.'],
       code: 'booksEngine.js products', page: 'margin'
     },
     receivables: {
@@ -135,7 +135,8 @@
       label: 'Payables', aliases: ['payables', 'what i owe', 'bills due', 'creditors'],
       what: 'What you owe vendors, one line per vendor, same rules as receivables.',
       formula: 'One line per vendor from the most trusted source, others compared not added. "Due in 30 days" (the vital) = bills whose due date is within 30 days, plus bills with no due date.',
-      notes: ['When Tally doesn\'t keep supplier bills one by one (most suppliers bought from last month have no open bill), Tally\'s few stray bills are not used. Each supplier\'s open bills are rebuilt from the entries: opening balance first, then purchases; payments, returns and debit notes settle the oldest first. Due date = bill date + how many days you usually take to pay that supplier (else everyone\'s usual); a balance carried from last year is dated 1 April. Money paid ahead to a supplier is shown apart, never netted against what you owe others.'],
+      notes: ['When Tally doesn\'t keep supplier bills one by one (most suppliers bought from last month have no open bill), Tally\'s few stray bills are not used. Each supplier\'s open bills are rebuilt from the entries: opening balance first, then purchases; payments, returns and debit notes settle the oldest first. Due date = bill date + how many days you usually take to pay that supplier (else everyone\'s usual); a balance carried from last year is dated 1 April. Money paid ahead to a supplier is shown apart, never netted against what you owe others.',
+        'When Tally does keep supplier bills one by one, a supplier whose bills add up to their ledger keeps them; one whose bills don\'t is rebuilt from the entries the same way, so the total is always what the ledgers say (23 Dec 2026).'],
       inputs: ['paySoon'],
       code: '19-pages.js mgMoneyGroups; 15-scoring.js tallyInputCandidates; api/_lib/moneyModel.js loadTally; cashFlowModel.js supplierOpenItems', page: 'payables'
     },
@@ -144,7 +145,7 @@
       what: 'GST due for the month.',
       formula: 'From Tally: last closed month\'s output tax (GST on sales) − input tax credit (GST on purchases), from the duty ledgers, never below zero (a credit carries forward). Due around the 20th.',
       inputs: ['gstPayable'],
-      notes: ['An estimate from your books until the GST portal connection lands; the filed return is the real number.'],
+      notes: ['Only entries that charge GST on a sale or claim it on a purchase or cost count. Month-end adjustment entries and the payment itself only move the tax, so they are left out.', 'What has gone out as GST since the month began is taken off before it is shown as still due.', 'If no GST is charged on sales in the books, Margyn says so instead of showing an amount.', 'An estimate from your books until the GST portal connection lands; the filed return is the real number.'],
       code: '15-scoring.js tallyInputCandidates; tallyAnalytics.js gst_estimate', page: 'gst'
     },
     forecast: {

@@ -322,6 +322,9 @@ function ledgerAggregates(){
 async function saveLedgerSnapshot(){
   const latest = snapshots[0];
   if(!latest){ return; } // no baseline cash/revenue yet — user needs one snapshot from Upload & calculate first
+  // With books connected, readings come from the books: these totals are only what was typed by hand, and saving them
+  // replaced crores owed with one typed entry.
+  if([typeof tallyConnected !== 'undefined' && tallyConnected, typeof zohoConnected !== 'undefined' && zohoConnected, typeof odooConnected !== 'undefined' && odooConnected].some(Boolean)){ renderScores(); return; }
   const { recvTotal, recv90, paySoon } = ledgerAggregates();
   // Don't spawn a near-duplicate snapshot when the ledger aggregates haven't
   // actually moved (e.g. a settle immediately followed by a re-render) — it

@@ -16,6 +16,21 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-12-23-number-truth', date:'23 Dec 2026', title:'Your numbers, rechecked entry by entry',
+    items:[
+      { t:'GST, money in and out, and what you owe', what:'We rebuilt every figure from the entries in your books and corrected the ones that were off. The GST estimate no longer gets cancelled out by month-end adjustment entries. Money in and out counts what really moved through your bank, cash and overdraft. What you owe suppliers is the same on every page.',
+        how:'Nothing to do. If a figure looks different from last week, ask Margyn <b>“how is this worked out?”</b>' },
+      { t:'Kits now show their cost', what:'If you put kits together with manufacturing entries in Tally, their margin is now worked out from the cost of the parts.',
+        how:'Ask <b>“which kits make the most money?”</b> or open <b>Margin</b>.' },
+      { t:'Pulse Score counts money taken at the counter', what:'If customers mostly pay you on the spot, a usual month of takings now counts as money coming in when we score your bills due. Readings also wait until the full list of who owes what has loaded.',
+        how:'Open <b>Pulse Score</b> → <b>Show the math</b>.' },
+      { t:'WhatsApp updates you can rely on', what:'A payment entered late is no longer mistaken for a credit note, a customer is only called sorted when they have really paid, and GST stops showing as due once it is paid.',
+        how:'Your updates come at the same times as before.' },
+      { t:'Every figure is checked against your books after each sync', what:'Margyn now compares its own figures with your books each time they sync. If one doesn’t agree yet, Margyn says it is still being matched instead of giving it to you as final, and leaves it out of your WhatsApp updates until it does.',
+        how:'Nothing to do. You only see a note when a figure is still being matched.' }
+    ]
+  },
+  {
     id:'2026-12-22-margyn-says-hello', date:'22 Dec 2026', title:'Margyn messages you first',
     items:[
       { t:'Your first WhatsApp comes from Margyn', what:'Once your books are connected and your number is saved, Margyn sends you a first message with where your business stands, so you don’t have to find and save its number.',

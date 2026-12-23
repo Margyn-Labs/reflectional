@@ -961,6 +961,9 @@ async function syncZohoForUser(userId, mode, opts) {
     } catch (err) {
       console.error('Failed to stamp zoho_organizations.last_synced_at');
     }
+    // Margyn's figures against the books as they now stand, for the Ops page (figureCheck.js); never holds the sync up.
+    const FC = require('../_lib/figureCheck');
+    FC.inBackground(() => FC.afterSync(userId));
   }
 
   return {

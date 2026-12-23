@@ -252,7 +252,8 @@ async function loadTally(accountId, dir) {
       const led = supplierOpenItems(ctx);
       return {
         rows: led.items.filter((b) => b.amount > 0.5).map((b) => ({ party: b.party || 'Unknown', amount: b.amount, due: b.due_day, ref: b.ref, src: 'tally', kind: b.kind || 'trade' })),
-        truncated: false, basis: 'supplier_ledgers', advances: led.advances, other_owed: led.other || 0
+        truncated: false, basis: 'supplier_ledgers', advances: led.advances, other_owed: led.other || 0,
+        ...(require('./figureCheck').isHeld(ctx, 'payables') ? { not_confirmed: true } : {})
       };
     }
     const want = dir === 'recv' ? 'receivable' : 'payable';
@@ -266,13 +267,17 @@ async function loadTally(accountId, dir) {
         .filter((r) => r.amount > 0),
       truncated: !!(ctx.book && ctx.book.caps && ctx.book.caps.bills && ctx.book.caps.bills.truncated)
     };
+    // After the last sync this total doesn't agree with the books yet (figureCheck.js): the page says so and reminders wait.
+    if (require('./figureCheck').isHeld(ctx, dir === 'recv' ? 'receivables' : 'payables')) out.not_confirmed = true;
+    if (dir === 'recv') { const n = require('./booksEngine').noCreditPeriod(ctx); if (n) out.no_credit_period = n; }
     if (dir === 'recv' && ctx.billTie && (ctx.billTie.trimmed.parties || ctx.billTie.added.parties)) Object.assign(out, { basis: 'bills_tied_to_ledgers', tie: ctx.billTie });
     return out;
   }
-  // Books couldn't be read: Tally's bill list as stored.
+  // Books couldn't be read: Tally's bill list as stored, and said so (reminders wait: a paid bill may still be on it).
   const { bills, truncated } = await loadTallyBills(accountId);
   const want = dir === 'recv' ? 'receivable' : 'payable';
   return {
+    basis: 'bills_not_checked',
     rows: bills.filter((b) => b.direction === want && !b.advance)
       .map((b) => ({ party: b.party_name || 'Unknown', amount: Math.abs(num(b.closing_balance)), due: b.due_date || null, ref: b.bill_ref || null, src: 'tally' }))
       .filter((r) => r.amount > 0),
@@ -319,6 +324,8 @@ async function loadRows(accountId, dir, ctx = {}) {
       rows.push(...r.value.rows);
       coverage[n] = { rows: r.value.rows.length, truncated: r.value.truncated, cap: MAX_ROWS };
       if (r.value.basis) Object.assign(coverage[n], { basis: r.value.basis, advances: r.value.advances, tie: r.value.tie });
+      if (r.value.not_confirmed) coverage[n].not_confirmed = true;
+      if (r.value.no_credit_period) coverage[n].no_credit_period = r.value.no_credit_period;
     } else {
       errors[n] = String((r.reason && r.reason.message) || r.reason).slice(0, 200);
     }

@@ -208,8 +208,11 @@ function templateParams(items, { company, firstName }) {
   return [String(firstName || shortCompany(company)).slice(0, 60), points.slice(0, 900)];
 }
 /** Template parameters from a message's one-line headline (no new lines allowed in parameters). */
+/** A cut must not leave an amount without its unit ("₹24.6…" for ₹24.6 L): drop the amount it fell on. */
+const whole = (t) => t.replace(/[\s,;:(]*-?₹[\d.,]*$/, '');
 function headlineParams(headline, { company, firstName }, max) {
-  return [String(firstName || shortCompany(company)).slice(0, 60), String(headline || '').replace(/\s+/g, ' ').slice(0, max || 300)];
+  const h = String(headline || '').replace(/\s+/g, ' ').trim(), n = max || 300;
+  return [String(firstName || shortCompany(company)).slice(0, 60), h.length <= n ? h : whole(h.slice(0, n - 1).replace(/\s+\S*$/, '')) + '…'];
 }
 /**
  * The numbers in one template (WHATSAPP_TEMPLATE_UPDATE, Utility, 8 Oct 2026), so a closed chat still gets the
@@ -231,7 +234,7 @@ const UPDATE_BUCKETS = [
   { re: /need|new thing|points|not moving/i, empty: 'nothing new since the last update' }
 ];
 function updateParams(msg, { company, firstName, slot, now }) {
-  const clip = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length <= n ? x : x.slice(0, n - 1).replace(/[\s,;:.]+\S*$/, '') + '…'; };
+  const clip = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length <= n ? x : whole(x.slice(0, n - 1).replace(/[\s,;:.]+\S*$/, '')) + '…'; };
   const secs = [];
   for (const p of String(msg.text || '').split(/\n{2,}/)) {
     const lines = p.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -385,6 +388,7 @@ function buildMessage(slot, ctx, fc, list, deep, state, snaps, snap, mode, o, ex
   const words = { firstName: extra.firstName, preview: extra.preview, company: shortCompany(extra.company) };
   // A customer's actionable point (late, short paid, gone quiet) wins over a background fact about them
   // (concentration): one point per customer, so the background one would otherwise take the slot.
+  list = brief.confirmed(snap, list); deep = brief.confirmed(snap, deep);
   const acting = new Set(list.filter((x) => x.party && !BACKGROUND.has(x.kind)).map((x) => E.niceName(x.party).toLowerCase()));
   const points = list.filter((x) => !brief.INSIGHT_KINDS.has(x.kind) && !(BACKGROUND.has(x.kind) && x.party && acting.has(E.niceName(x.party).toLowerCase())));
   if (INTRADAY.has(slot)) {
@@ -401,7 +405,7 @@ function buildMessage(slot, ctx, fc, list, deep, state, snaps, snap, mode, o, ex
   const picked = brief.mix(choose(points, state, 'morning', o.now, chooseMode, { max: 12 }));
   const insight = choose(deep, state, 'morning', o.now, chooseMode, { max: 1 })[0] || null;
   const prev = snaps.morning && snaps.morning.day !== snap.day ? snaps.morning : (snaps.morning && snaps.morning.prev) || null;
-  return { msg: brief.morning(ctx, fc, snap, prev, picked, insight, words), sentItems: picked.concat(insight ? [insight] : []), points: picked };
+  return { msg: brief.morning(ctx, fc, snap, prev, picked, insight, Object.assign({ hist: snaps.morning && snaps.morning.hist }, words)), sentItems: picked.concat(insight ? [insight] : []), points: picked };
 }
 
 /**
@@ -458,6 +462,9 @@ async function watchAccountInner(userId, opts) {
   if (slot === 'morning' && !o.previewOnly && !o.dryRun) {
     try { health = await booksHealth.runForAccount(userId, ctx, { now: o.now }); } catch (e) { health = { ran: false, reason: String(e.message || e).slice(0, 120) }; }
   }
+  // Margyn's figures against the books, kept for the Ops page (figureCheck.js): every account, every run, so Zoho
+  // and Odoo and a sync whose own check didn't run are covered too.
+  if (!o.previewOnly && !o.dryRun) await require('./figureCheck').record(userId, ctx, { now: o.now }).catch(() => null);
   const list = E.insights(ctx);
   let deep = [];
   try { deep = brief.deepInsights(ctx, fc); } catch (e) { /* the update goes out without it */ }

@@ -101,6 +101,7 @@ function mgLoadPosition(){
       if(!res.ok) throw new Error('HTTP ' + res.status);
       mgPos = await res.json(); mgPosSigAt = sig; mgPosFailed = false;
       if(typeof mgBcSaveSoon === 'function') mgBcSaveSoon();
+      if(typeof tallyData !== 'undefined' && tallyData && tallyData.connected && typeof renderTallyTab === 'function') renderTallyTab();
     } catch(e){ mgPosFailed = true; console.error('[margyn] position:', e.message); }
     finally { mgPosBusy = null; }
     // Arrived after the app stopped waiting for it at start-up: redraw the page on screen with it.
@@ -168,6 +169,7 @@ function mgPosNote(dir){
     if(t.added && t.added.parties) parts.push(fmtINR(t.added.amount) + ' owed by ' + t.added.parties + ' customer' + (t.added.parties === 1 ? '' : 's') + ' isn’t split into bills in Tally, so it is shown from their entries');
     bits.push('Each customer’s total follows their ledger balance in Tally: ' + parts.join('; '));
   }
+  if(dir === 'recv' && tc && tc.no_credit_period) bits.push(tc.no_credit_period.count.toLocaleString('en-IN') + ' of ' + tc.no_credit_period.of.toLocaleString('en-IN') + ' open bills have no credit period in Tally, so they count as late from the bill date');
   if(tc && tc.basis === 'supplier_ledgers') bits.push('Tally doesn’t keep your suppliers’ bills one by one, so what you owe each supplier is worked out from your purchases and payments, oldest bills paid first. Due dates are the bill date plus how long you usually take to pay that supplier' +
     (Number(tc.advances) >= 1 ? '. ' + fmtINR(tc.advances) + ' paid ahead to suppliers is not netted off' : ''));
   if(dir === 'pay' && P.totals && Number(P.totals.other_owed) >= 1) bits.push(fmtINR(P.totals.other_owed) + ' is owed to commission agents, staff and the owner’s family, who are kept under creditors in your books. It is in Open, but not in Overdue to suppliers or the bills due on Home');
@@ -239,13 +241,22 @@ function mgPageChip(page){
   try { const b = document.querySelector('#sidebarNav .pagenav button[data-view="' + (page || mgChipView || mgCurrentView) + '"] svg'); svg = b ? b.outerHTML : ''; } catch(e){}
   return svg ? '<span class="mg-ph-chip" aria-hidden="true">' + svg + '</span>' : '';
 }
+/* A figure that doesn't agree with the books after the last sync says so on the pages that show it. The server
+   names the figure (api/_lib/figureCheck.js); the difference is for Margyn to sort out, not the customer. */
+const MG_HELD_PAGES = { Receivables:['receivables'], Customers:['receivables'], Payables:['payables'], Vendors:['payables'], Cash:['cash', 'borrowed', 'cash_flow'], 'Cash flow':['cash', 'borrowed', 'cash_flow'],
+  Margin:['sales', 'profit', 'receivables', 'payables', 'cash'], 'CFO pack':['sales', 'profit', 'receivables', 'payables', 'cash'], Overview:['cash', 'receivables', 'payables', 'sales', 'profit'] };
+function mgHeldNote(o){
+  const held = (typeof mgMar !== 'undefined' && mgMar && mgMar.figures_held) || [], on = MG_HELD_PAGES[o.title] || MG_HELD_PAGES[o.group] || [];
+  const w = held.filter(h => on.includes(h.figure)).map(h => h.label);
+  return w.length ? '<div class="mg-posnote" role="note" data-figures-held>' + escapeHtml('Margyn is still matching ' + (w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w[0]) + ' with your books after the last sync, so treat ' + (w.length > 1 ? 'those figures' : 'that figure') + ' here as not final yet.') + '</div>' : '';
+}
 function mgPageHead(o){
   return '<div class="mg-ph">' + mgPageChip() + '<div class="mg-ph-l">' +
     '<div class="mg-crumb">' + escapeHtml(mgOrgShort() + ' / ' + o.group) + '</div>' +
     '<h1 class="mg-title">' + escapeHtml(o.title) + '</h1>' +
     (o.sub ? '<div class="mg-ph-sub">' + escapeHtml(o.sub) + '</div>' : '') +
     (o.scope ? '<div class="mg-scopeline">' + escapeHtml(o.scope) + '</div>' : '') +
-    '</div><div class="mg-ph-actions">' + (o.actions || '') + '</div></div>';
+    '</div><div class="mg-ph-actions">' + (o.actions || '') + '</div></div>' + mgHeldNote(o);
 }
 function mgBtn(label, attrs, primary){
   return '<button class="mg-btn' + (primary ? ' primary' : '') + '" type="button" ' + (attrs || '') + '>' + escapeHtml(label) + '</button>';

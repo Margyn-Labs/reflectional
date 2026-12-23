@@ -418,6 +418,9 @@ async function runSync(cred, opts) {
     status: 'ok'
   });
 
+  // Margyn's figures against the books as they now stand, for the Ops page (figureCheck.js); never holds the sync up.
+  const FC = require('../_lib/figureCheck');
+  FC.inBackground(() => FC.afterSync(cred.user_id));
   return {
     company_name: ctx.companyName,
     invoices: summary.invoices.upserted,

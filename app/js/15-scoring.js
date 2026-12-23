@@ -11,6 +11,7 @@ const BENCH = { runwayMin:3, runwayMax:6, recvBad:0.3, paySafe:0.5, gstBad:0.15,
      x.runningCosts  monthly running costs (rent, salaries, interest...), not cost of goods
      x.grossProfit   monthly gross profit (sales less cost of goods)
      x.odHeadroom    overdraft limit the owner entered, less what is drawn today
+     x.receipts      what customers pay in a usual month, counter sales included
      x.odDrawn       overdraft drawn today (short-term borrowing, taken off working capital)
      x.recvTotal, x.recv90, x.revenue   the reading's own figures, for the payables cover */
 function spendBasis(burn, x){ const rc = Number(x && x.runningCosts); return rc > 0 ? rc : burn; }
@@ -32,9 +33,11 @@ function scoreReceivables(recvTotal, recv90){
 }
 function payablesCover(paySoon, cash, x){
   // Money on hand in the next 30 days against bills due in them: the bank and cash, undrawn overdraft, and
-  // collections, taken as what customers owe that isn't over 90 days late, capped at one month of sales.
+  // collections: what customers owe that isn't over 90 days late, or what they pay in a usual month if that is
+  // more, capped at one month of sales. A shop paid at the counter is owed almost nothing, yet a month's takings
+  // still come in: it scored 0 as if no money would (23 Dec 2026).
   const fresh = Math.max(0, (Number(x.recvTotal) || 0) - (Number(x.recv90) || 0));
-  const collect = Math.min(fresh, Math.max(0, Number(x.revenue) || 0));
+  const collect = Math.min(Math.max(fresh, Number(x.receipts) || 0), Math.max(0, Number(x.revenue) || 0));
   const avail = Math.max(0, cash) + Math.max(0, Number(x.odHeadroom) || 0) + collect;
   return { avail, collect, cover: paySoon > 0 ? avail / paySoon : null };
 }
@@ -117,6 +120,7 @@ function scoringBasisLive(){
     const avg = f => use.reduce((t, r) => t + (Number(f(r)) || 0), 0) / use.length;
     put('runningCosts', avg(r => r.opex));
     put('grossProfit', avg(r => r.gross_profit_pre_stock != null ? r.gross_profit_pre_stock : (Number(r.net_sales) || 0) - (Number(r.cogs_pre_stock) || 0)));
+    put('receipts', mar.receipts_month);
     const od = (((mar.borrowing || {}).accounts) || []).filter(a => a && a.kind === 'overdraft');
     put('odDrawn', od.reduce((t, a) => t + Math.max(0, Number(a.owed_today) || 0), 0));
     const limits = typeof mgBorrowLimits === 'function' ? mgBorrowLimits() : {};
@@ -130,7 +134,7 @@ function scoringBasisLive(){
 }
 function basisDiffers(a, b){
   if(!b) return true;
-  return ['runningCosts', 'grossProfit', 'odHeadroom', 'odDrawn'].some(k => {
+  return ['runningCosts', 'grossProfit', 'odHeadroom', 'odDrawn', 'receipts'].some(k => {
     const p = Number(b[k]) || 0, n = Number(a[k]) || 0, scale = Math.max(Math.abs(p), Math.abs(n), 1);
     return Math.abs(n - p) > scale * 0.005;
   });
@@ -285,7 +289,7 @@ function tallyInputCandidates(){
   const out = {};
   const put = (k, val) => { const n = Number(val); if(isFinite(n)) out[k] = n; };
   const cash = tallyCashBalance();
-  if(cash && cash.total > 0) put('cash', cash.total);
+  if(cash && cash.total !== 0) put('cash', cash.total);
   put('recvTotal', b.receivable_total);
   // 90+ has to be derived — Tally gives per-bill overdue_days, not buckets.
   // Server-side totals cover every bill; b.items is only the first 100 rows.
@@ -603,10 +607,19 @@ async function resolveAndSaveSnapshot(){
   if(typeof mgLoadMargin === 'function' && (typeof mgBooksConnected === 'function' ? mgBooksConnected() : (typeof tallyConnected !== 'undefined' && tallyConnected))){
     try { await mgLoadMargin(); if(typeof mgMarginFresh === 'function') await mgMarginFresh(); } catch(e){}   // a reading is saved from this sync's figures
   }
-  // Zoho / Odoo receivables and bills due come from the Receivables / Payables list (booksPositionFor); load it first.
-  // Tally keeps its own timing (1 Nov 2026: Tally's score unchanged).
-  if(typeof mgLoadPosition === 'function' && !mgPos && ((typeof zohoConnected !== 'undefined' && zohoConnected) || (typeof odooConnected !== 'undefined' && odooConnected))){
+  // A figure still being matched with the books (server's figures_held) is not scored: the last reading stands.
+  if(typeof mgMar !== 'undefined' && mgMar && (mgMar.figures_held || []).length) return false;
+  // Receivables and bills due come from the Receivables / Payables list, for every books system; load it first.
+  // Tally used to go ahead without it, so a reading saved early was scored on Tally's raw bill list: bills long
+  // paid but never matched, and a few stray supplier bills (23 Dec 2026).
+  const onTally = typeof tallyData !== 'undefined' && !!(tallyData && tallyData.connected);
+  if(typeof mgLoadPosition === 'function' && !mgPos && (onTally || (typeof zohoConnected !== 'undefined' && zohoConnected) || (typeof odooConnected !== 'undefined' && odooConnected))){
     try { await mgLoadPosition(); } catch(e){}
+  }
+  if(onTally && typeof mgLoadPosition === 'function'){
+    // no list, or one the books couldn't be read for: no new reading, the last one stands
+    const unchecked = side => ((((mgPos || {})[side] || {}).coverage || {}).tally || {}).basis === 'bills_not_checked';
+    if(!mgPos || unchecked('receivables') || unchecked('payables')) return false;
   }
 
   const { inputs, provenance, conflicts, hasConnectorInput } = resolveSnapshotInputs();
@@ -632,7 +645,7 @@ async function resolveAndSaveSnapshot(){
   // time (so a failed load never writes a reading on a thinner basis).
   const liveBasis = scoringBasisLive(), prevBasis = latest && latest.vitals ? vitalBasisOf(latest) : undefined;
   const useBasis = Object.keys(liveBasis).length || !prevBasis ? liveBasis
-    : ['runningCosts', 'grossProfit', 'odHeadroom', 'odDrawn'].reduce((o, k) => { if(prevBasis[k] != null) o[k] = prevBasis[k]; return o; }, {});
+    : ['runningCosts', 'grossProfit', 'odHeadroom', 'odDrawn', 'receipts'].reduce((o, k) => { if(prevBasis[k] != null) o[k] = prevBasis[k]; return o; }, {});
   if(snapshots[0] && latest === snapshots[0] && !inputsMateriallyDiffer(inputs, latest) && !basisDiffers(useBasis, prevBasis) && !provenanceDiffers(provenance, conflicts, latest)) return false;
   inputs.scoringBasis = useBasis;
 

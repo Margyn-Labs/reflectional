@@ -109,6 +109,8 @@ function guessBucket(name, parent) {
  * ledgers: [{name,parent}], overrides: { ledgerName: bucket }.
  * Returns Map name -> { bucket, confidence: 'confirmed'|'group'|'guessed'|'unknown' }.
  */
+/** Placed by Tally's own group or by the owner, not worked out from the name. */
+const placedForSure = (confidence) => confidence === 'group' || confidence === 'confirmed';
 function classifyLedgers(ledgers, overrides, partyRoles) {
   const out = new Map();
   const ov = {};
@@ -385,6 +387,17 @@ function deletedInTally(led, rows, sg) {
   for (const [k, delta] of led) { const g = delta - sg * (mv.get(k) || 0); if (Math.abs(g) > 1) gap.set(k, g); }
   if (!gap.size || gap.size > 60) return [];
   const removed = [], gone = new Set(), touched = new Set();
+  const dayOf = (i) => String(rows[i][0].date || '').replace(/-/g, '').slice(0, 8);
+  const sig = (i) => dayOf(i) + '|' + (rows[i][0].voucher_type || '') + '|' + [...lines[i]].map(([k, a]) => k + ':' + Math.round(a)).sort().join('|');
+  let twins = null;
+  const isTwin = (i) => { if (!twins) { twins = new Map(); lines.forEach((m, j) => twins.set(sig(j), (twins.get(sig(j)) || 0) + 1)); } return twins.get(sig(i)) > 1; };
+  const likelier = (i, j) => {
+    // One full read takes several minutes, so entries stamped within two hours of each other came together.
+    const gapMs = Date.parse(rows[i][0].synced_at || '') - Date.parse(rows[j][0].synced_at || '');
+    if (Math.abs(gapMs) > 2 * 3600000) return gapMs < 0;
+    if (isTwin(i) !== isTwin(j)) return isTwin(i);
+    return dayOf(i) > dayOf(j);
+  };
   for (let round = 0; round < 12; round++) {
     let pick = -1;
     for (const [k, g] of gap) {
@@ -399,7 +412,10 @@ function deletedInTally(led, rows, sg) {
           const gj = gap.get(j) || 0;
           if (j !== k && !(Math.sign(gj) === Math.sign(-sg * a) && Math.abs(gj) >= Math.abs(a) - 1)) { fits = false; break; }
         }
-        if (fits && legs >= 2 && (pick < 0 || String(rows[i][0].synced_at || rows[i][0].date) < String(rows[pick][0].synced_at || rows[pick][0].date))) pick = i;
+        // Several entries can fit (the same round amount paid on many dates). The one Tally has stopped sending is the
+        // one read longest ago; read together, one entered twice on a day comes first, then the most recent (what
+        // gets corrected), so an old payment isn't dropped from the history in place of a new one.
+        if (fits && legs >= 2 && (pick < 0 || likelier(i, pick))) pick = i;
       }
       if (pick >= 0) break;
     }
@@ -690,6 +706,53 @@ function bridgeLine(b, monthLabel) {
   return head + ': ' + parts.map(([k, v]) => `${k} ${v >= 0 ? '+' : '−'}${amt(v)}`).join(', ') + '.';
 }
 
+/**
+ * The GST in one entry: { out, in } = GST charged on sales and GST paid on purchases and costs.
+ * Only entries that buy, sell or spend something carry GST. The month-end entry that sets input against output,
+ * and the payment to the government, move the same tax ledgers but are not new GST: counted, they made a closed
+ * month read near zero or as a refund (23 Dec 2026). Ledger names decide the side ("Input CGST", "PUR SGST @ 9%",
+ * "SALE IGST @ 5%"); a plain "CGST" ledger goes by the kind of entry. TDS, TCS, income tax and the like are not GST.
+ * lines: [{ ledger, amount (debit negative), bucket }]; kind: sales | credit_note | purchase | debit_note | anything else.
+ */
+const NOT_GST = /\b(tds|tcs|income\s*tax|advance\s*tax|professional\s*tax|p\s*tax|provident|p\.?f\.?|esic?|e\.s\.i\.?c?)\b/i;
+const TAX_INTEREST = /\b(tds|tcs|gst|income\s*tax|professional\s*tax)\b/i;   // interest on a late tax payment, not on borrowing
+const GST_NAME = /\b(gst|cgst|sgst|igst|utgst|rcm)\b/i;
+const GST_IN = /\b(input|itc|inward)\b/i, GST_OUT = /\b(output|outward)\b/i, GST_BUY = /\b(pur|purch\w*)\b/i, GST_SELL = /\bsales?\b/i;
+const tradeKind = (t) => (isCreditNote(t) ? 'credit_note' : isDebitNote(t) ? 'debit_note' : isSalesType(t) ? 'sales' : isPurchaseType(t) ? 'purchase' : null);
+const TRADE_KIND = { sales: 'out', credit_note: 'out', purchase: 'in', debit_note: 'in' };
+function gstOf(lines, kind) {
+  const none = { out: 0, in: 0 };
+  const tax = (lines || []).filter((l) => l && l.bucket === 'tax' && !NOT_GST.test(l.ledger || ''));
+  if (!tax.length) return none;
+  const trade = TRADE_KIND[kind];
+  const side = (l) => {
+    if (GST_IN.test(l.ledger)) return 'in';
+    if (GST_OUT.test(l.ledger)) return 'out';
+    if (trade) return trade;
+    if (GST_BUY.test(l.ledger)) return 'in';
+    if (GST_SELL.test(l.ledger)) return 'out';
+    return num(l.amount) >= 0 ? 'out' : 'in';
+  };
+  const got = { out: 0, in: 0 };
+  const moved = { out: 0, in: 0 };
+  for (const l of tax) {
+    const a = num(l.amount), s = side(l);
+    if (s === 'out') got.out += a; else got.in += -a;
+    moved[s] += Math.abs(a);
+  }
+  if (trade) return got;
+  // A journal or payment: GST is at most 40% of the value it is charged on. More than that, and the entry is moving
+  // the tax itself. Bank and cash lines are how it was paid, not what was bought.
+  const rest = (lines || []).filter((l) => l && l.bucket !== 'tax' && !['bank', 'cash', 'bank_od'].includes(l.bucket));
+  const base = rest.reduce((t, l) => t + Math.abs(num(l.amount)), 0);
+  const cashSide = (lines || []).some((l) => l && ['bank', 'cash', 'bank_od'].includes(l.bucket));
+  const real = base > 0 && Math.max(moved.out, moved.in) <= 0.45 * base;
+  if (real) return cashSide ? { out: Math.max(0, got.out), in: Math.max(0, got.in) } : got;
+  // Input credit given up: taken off the input ledger straight into a cost, nothing on the output side.
+  if (!cashSide && !moved.out && got.in < 0 && rest.length && rest.every((l) => l.bucket === 'opex' || l.bucket === 'direct_expense' || l.bucket === 'purchases')) return got;
+  return none;
+}
+
 function computeAnalytics(input) {
   const hint = input.balance_convention === 'same' || input.balance_convention === 'opposite' ? input.balance_convention : null;
   const today = asOfToday(input.ledgers, input.vouchers, input.now, hint, { priorLedgers: input.priorLedgers });
@@ -779,6 +842,7 @@ function computeAnalytics(input) {
     const entries = Array.isArray(v.entries) ? v.entries : [];
     const partyName = v.party_name || (entries.find((e) => e.is_party) || {}).ledger || null;
     let voucherSales = 0, voucherReturns = 0, voucherTax = 0;
+    const gstLinesOf = [];
 
     const imp = impliedEntry(v, entries);
     if (imp) impliedVouchers++;
@@ -793,10 +857,12 @@ function computeAnalytics(input) {
         const act = ledgerActivity.get(lk) || { n: 0, abs: 0 };
         act.n++; act.abs += Math.abs(a); ledgerActivity.set(lk, act);
       }
-      let { bucket } = cls(e.ledger, v.company_name);
-      // A customer or vendor is never a P&L line, whatever its group name suggests.
-      if (e.is_party && PL_BUCKETS.includes(bucket)) bucket = 'balance_sheet';
+      let { bucket, confidence } = cls(e.ledger, v.company_name);
+      // A customer or vendor is never a P&L line, whatever its group name suggests. An account Tally itself keeps under
+      // income or expenses is one, even as the "party" of a payment (rent paid straight from the bank, 23 Dec 2026).
+      if (e.is_party && PL_BUCKETS.includes(bucket) && !placedForSure(confidence)) bucket = 'balance_sheet';
       const lname = String(e.ledger || '');
+      gstLinesOf.push({ ledger: lname, amount: a, bucket });
       switch (bucket) {
         case 'sales':
           if (a >= 0) { m.sales += a; voucherSales += a; if (in90) win.sales += a; }
@@ -810,10 +876,6 @@ function computeAnalytics(input) {
         case 'tax':
           if (/\b(tds|tcs)\b/i.test(lname)) m.tds_tcs += a;
           else voucherTax += a;
-          if (/\b(tds|tcs)\b/i.test(lname)) { /* counted above */ }
-          else if (/input/i.test(lname)) m.tax_in += -a;
-          else if (/output/i.test(lname)) m.tax_out += a;
-          else if (a >= 0) m.tax_out += a; else m.tax_in += -a;
           break;
         default: break;
       }
@@ -822,6 +884,9 @@ function computeAnalytics(input) {
         if (/freight|carriage|cartage|transport|logistic|courier|delivery/i.test(lname) && (bucket === 'direct_expense' || bucket === 'opex' || bucket === 'purchases')) m.freight += -a;
       }
     }
+
+    const g = gstOf(gstLinesOf, tradeKind(v.voucher_type));
+    m.tax_out += g.out; m.tax_in += g.in;
 
     if (isSalesType(v.voucher_type) || isCreditNote(v.voucher_type)) {
       if (inFy || in90) {
@@ -856,7 +921,8 @@ function computeAnalytics(input) {
 
   // ----- monthly P&L rows -----
   const monthKeys = Object.keys(months).sort();
-  const currentMonth = monthKey(asOf);
+  // The month the books have reached: when the last sync was in November, November isn't a closed month on 2 December.
+  const currentMonth = monthKey(dataEnd);
   const pnl = monthKeys.map((k) => {
     const m = months[k];
     const net_sales = m.sales - m.sales_returns;
@@ -949,7 +1015,11 @@ function computeAnalytics(input) {
   // ----- cash: Tally's balance when it gave one, otherwise derived from vouchers -----
   // Sweep deposits count: the bank moves that money back into the current account on its own.
   const isSweep = (l) => /sweep/i.test(String(l.name || '')) && /deposit/i.test(String(l.parent || ''));
-  const cashLedgers = ledgers.filter((l) => ['bank', 'cash'].includes(cls(l.name).bucket) || isSweep(l));
+  // An overdrawn "HDFC OD A/C" kept under Bank Accounts is borrowing (booksEngine.isBorrowing lists it there), so it
+  // isn't also negative cash. In credit it is money in the bank.
+  const isOdBank = (l) => /\b(o\.?\s?d|overdraft|cash\s*credit)\b/i.test(String(l.name || '') + ' ' + String(l.parent || '')) && !/advance|\(\s*asset|\basset\b/i.test(String(l.parent || ''));
+  const heldNow = (l) => (l.closing_balance != null ? debitPositive(l.closing_balance) : l.opening_balance != null ? debitPositive(l.opening_balance) - (ledgerMove.get(nameKey(l.name)) || 0) : null);
+  const cashLedgers = ledgers.filter((l) => isSweep(l) || cls(l.name).bucket === 'cash' || (cls(l.name).bucket === 'bank' && !(isOdBank(l) && heldNow(l) != null && heldNow(l) < 0)));
   // A derived balance needs a known opening balance. With neither a closing nor an
   // opening balance from Tally there is nothing honest to show, so cash is unavailable.
   let cashTotal = 0, cashDerived = 0, cashUnresolved = 0;
@@ -1730,10 +1800,12 @@ function countedOnceAll(vouchers) {
 /* Manufacturing Journals: the finished item's line is worth what its components cost (Tally values it that
    way), so cost per unit = that value / quantity made. A line moving one item to itself (a repack between
    godowns) says nothing about cost and is skipped. */
+/** Tally's own type for a manufacturing journal is "Stock Journal"; only its name says it makes something. */
+const isManufacturing = (v) => /manufactur/i.test([v.voucher_type_name, v.voucher_type, v.voucher_base].filter(Boolean).join(' | '));
 function assemblyCosts(vouchers) {
   const out = {};
   for (const v of vouchers || []) {
-    if (!v || v.is_cancelled === true || !/manufactur/i.test(v.voucher_type || '') || !Array.isArray(v.items)) continue;
+    if (!v || v.is_cancelled === true || !isManufacturing(v) || !Array.isArray(v.items)) continue;
     const lines = v.items.filter((it) => it && it.item);
     if (lines.length < 2) continue;
     const val = (it) => (it.abs_amount != null ? num(it.abs_amount) : Math.abs(num(it.amount)));
@@ -1755,8 +1827,9 @@ function assemblyCosts(vouchers) {
 }
 
 module.exports = {
+  placedForSure,
   bridgeLine,
-  computeAnalytics, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
+  computeAnalytics, gstOf, NOT_GST, GST_NAME, TAX_INTEREST, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
   // shared with booksEngine.js so a question answered in chat counts exactly the way the Margin page does
   partyRolesFromVouchers, impliedEntry, assemblyCosts, parseDate, monthKey, normParty,
   isNonAccounting, isCreditNote, isDebitNote, isSalesType, isPurchaseType, IMPLIED_SALES, IMPLIED_PURCHASES

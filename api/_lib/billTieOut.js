@@ -13,8 +13,8 @@
  *   - more owed than billed: the difference is added from the customer's own entries, oldest-first matching
  *     (what's left is their newest invoices), marked `from_entries`; a balance older than this year's entries
  *     comes in as "Carried from last year".
- * Suppliers are left alone here (moneyModel / cashFlowModel.supplierOpenItems handle books that don't keep
- * them bill by bill). A customer whose ledger can't be read keeps its bills.
+ * Suppliers the same (tieSuppliers); where Tally doesn't keep their bills at all, every one is rebuilt from the
+ * entries (cashFlowModel.supplierOpenItems). A customer whose ledger can't be read keeps its bills.
  * Pure. CommonJS, zero-npm.
  */
 
@@ -219,4 +219,79 @@ function partyGaps(ctx, direction) {
   return { tied, gaps };
 }
 
-module.exports = { shownVsLedger, tieReceivables, partyGaps, rescueMisSigned };
+/**
+ * What is owed both ways, in analytics.working_capital, from the same figures every page shows: customers' bills
+ * lined up with their ledgers, suppliers rebuilt from theirs where Tally doesn't keep their bills, money paid ahead
+ * from the customer ledgers in credit. Days to get paid and each customer's row follow. This used to be done for the
+ * Margin page only, so chat and WhatsApp quoted a longer "days to get paid" than the page did (23 Dec 2026).
+ * Safe to run twice on the same analytics.
+ */
+/**
+ * Suppliers Tally does keep bill by bill, against their ledgers (23 Dec 2026). A supplier whose bills add up to the
+ * ledger keeps them; one whose don't (money paid or a purchase entered without a bill reference) is rebuilt from the
+ * entries, oldest bills paid first. Before this the bill list was taken as it was, so what you owe could miss a
+ * supplier altogether. Returns { bills, summary: { tied, rebuilt, before, after } }.
+ */
+function tieSuppliers(ctx) {
+  const bills = ctx.bills || [], by = new Map(), summary = { tied: 0, rebuilt: 0, before: 0, after: 0 };
+  const today = (ctx.today instanceof Date ? ctx.today : new Date(ctx.today)).getTime();
+  for (const b of bills) if (b.direction === 'payable' && !b.advance) by.set(keyOf(b.party_name), (by.get(keyOf(b.party_name)) || 0) + Math.abs(num(b.closing_balance)));
+  const redo = new Map();
+  for (const [k, p] of CF.partyBalancesToday(ctx)) {
+    if (p.bucket !== 'creditor' || p.balance == null) continue;
+    const owed = Math.max(0, -p.balance), billed = by.get(k) || 0;
+    if (Math.abs(owed - billed) <= 1) { if (owed >= 1) summary.tied++; continue; }
+    redo.set(k, { name: p.name, owed }); summary.rebuilt++; summary.before += billed; summary.after += owed;
+  }
+  if (!redo.size) return { bills, summary };
+  const d = new Date(today), fy = isoDay(Date.UTC(d.getUTCMonth() >= 3 ? d.getUTCFullYear() : d.getUTCFullYear() - 1, 3, 1));
+  const open = new Map();
+  for (const it of CF.supplierOpenItems(ctx).items) { const k = keyOf(it.party); if (redo.has(k)) { if (!open.has(k)) open.set(k, []); open.get(k).push(it); } }
+  const extra = [];
+  const add = (party, ref, day, due, amt) => { if (amt >= 0.5) extra.push({ direction: 'payable', party_name: party, bill_ref: ref || 'From entries', bill_date: day, due_date: due, closing_balance: Math.round(amt * 100) / 100,
+    overdue_days: Math.max(0, Math.round((today - dayMs(due)) / DAY)), advance: false, from_entries: true }); };
+  for (const [k, g] of redo) {
+    let left = g.owed;   // never more, never less than the ledger; newest purchases first
+    for (const it of (open.get(k) || []).slice().sort((a, b) => String(b.bill_day || '').localeCompare(String(a.bill_day || '')))) {
+      const amt = Math.min(left, it.amount);
+      add(g.name, it.ref, it.bill_day, it.due_day, amt); left -= amt;
+    }
+    if (left >= 1) add(g.name, 'Carried from last year', null, fy, left);
+  }
+  return { bills: bills.filter((b) => b.direction !== 'payable' || b.advance || !redo.has(keyOf(b.party_name))).concat(extra), summary };
+}
+
+function tieWorkingCapital(ctx) {
+  const out = ctx.analytics;
+  const wc = out && out.working_capital;
+  if (!wc) return;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  if (wc.suppliers_tracked_billwise === false) {
+    if (ctx._supOpen === undefined) ctx._supOpen = CF.supplierOpenItems(ctx);
+    const led = ctx._supOpen;
+    if (wc.payables_billwise === undefined) wc.payables_billwise = wc.payables;
+    Object.assign(wc, { payables: led.total, supplier_advances: led.advances, payables_basis: 'supplier_ledgers' });
+  } else if (ctx.supplierTie && ctx.supplierTie.rebuilt) {
+    if (wc.payables_billwise === undefined) wc.payables_billwise = wc.payables;
+    const was = num(wc.payables), pay = r2(ctx.bills.filter((b) => b.direction === 'payable' && !b.advance).reduce((a, b) => a + Math.abs(num(b.closing_balance)), 0));
+    if (wc.dpo_days != null && was > 0) {
+      const dpo = r2(wc.dpo_days * pay / was);
+      if (wc.cash_conversion_days != null) wc.cash_conversion_days = r2(wc.cash_conversion_days + wc.dpo_days - dpo);
+      wc.dpo_days = dpo;
+    }
+    Object.assign(wc, { payables: pay, payables_basis: 'bills_tied_to_ledgers' });
+  }
+  const t = ctx.billTie;
+  if (t && (t.trimmed.parties || t.added.parties)) {
+    const recvB = ctx.bills.filter((b) => b.direction !== 'payable' && !b.advance);
+    const sum = (xs) => xs.reduce((a, b) => a + Math.abs(num(b.closing_balance)), 0);
+    if (wc.receivables_billwise === undefined) wc.receivables_billwise = wc.receivables;
+    Object.assign(wc, { receivables: r2(sum(recvB)), receivables_overdue: r2(sum(recvB.filter((b) => num(b.overdue_days) > 0))), receivables_basis: 'bills_tied_to_ledgers', bill_tie: t });
+    require('./tallyAnalytics').applyTiedReceivables(out, recvB);
+  }
+  let adv = 0, known = 0;
+  for (const p of CF.partyBalancesToday(ctx).values()) { if (p.bucket !== 'debtor' || p.balance == null) continue; known++; if (p.balance < -0.5) adv += -p.balance; }
+  if (known) { if (wc.customer_advances_billwise === undefined) wc.customer_advances_billwise = wc.customer_advances; wc.customer_advances = r2(adv); }
+}
+
+module.exports = { tieSuppliers, tieWorkingCapital, shownVsLedger, tieReceivables, partyGaps, rescueMisSigned };
