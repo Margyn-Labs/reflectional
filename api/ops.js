@@ -593,6 +593,17 @@ async function buildWatchLog(day) {
   ]);
   const profById = Object.fromEntries((profiles || []).map((p) => [p.id, p]));
   const company = Object.fromEntries((profiles || []).map((p) => [p.id, p.company_name]));
+  // New accounts Margyn has never messaged: Ops offers to send their first message now.
+  const never = new Set();
+  if (books.length) {
+    const recent = await require('./_lib/margynWatch').newAccounts().catch(() => new Set());
+    await Promise.all(users.filter((u) => recent.has(u)).slice(0, 50).map(async (u) => {
+      const to = String((profById[u] && profById[u].whatsapp_phone) || '').replace(/\D/g, '');
+      if (!to) return;
+      const had = await selectRows('wa_deliveries', `select=message_id&to_phone=eq.${to}&limit=1`).catch(() => null);
+      if (had && !had.length) never.add(u);
+    }));
+  }
   const accounts = users.map((u) => {
     const slots = {};
     for (const r of runs.filter((x) => x.user_id === u)) {
@@ -603,7 +614,7 @@ async function buildWatchLog(day) {
         delivery: del ? del.status : (r.message_id ? (dl === null ? 'untracked' : 'waiting') : null), delivery_error: del ? del.error || null : null
       };
     }
-    return { user_id: u, label: company[u] || emails[u] || u, slots, setup: profiles ? updatesSetup(profById[u]) : null };
+    return { user_id: u, label: company[u] || emails[u] || u, slots, setup: profiles ? updatesSetup(profById[u]) : null, first_message_due: never.has(u) };
   }).sort((a, b) => String(a.label).localeCompare(String(b.label)));
   return { day: d, delivery_tracking: dl !== null, accounts };
 }
@@ -891,6 +902,18 @@ module.exports = async (req, res) => {
       if (body.invited_at && !isNaN(Date.parse(body.invited_at))) row.invited_at = new Date(body.invited_at).toISOString();
       const saved = await insertRows('ops_investor_tenants', [row], { onConflict: 'ref', merge: true });
       res.status(200).json({ ok: true, tenant: saved[0] || row });
+      return;
+    }
+
+    if (action === 'first-message' && req.method === 'POST') {
+      // Margyn's first WhatsApp to one new owner, now, instead of at the next run. Same rules as the run's own
+      // (margynWatch.helloOwner): once ever, to the number on the account, never in the middle of a Tally sync.
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const id = String(body.account_id || '');
+      if (!/^[0-9a-f-]{36}$/i.test(id)) { res.status(400).json({ error: 'account_id required' }); return; }
+      const out = await require('./_lib/margynWatch').helloOwner(id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({ sent: !!out.sent, reason: out.reason || null });
       return;
     }
 

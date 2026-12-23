@@ -225,6 +225,14 @@ function renderList(){
   });
   $('#main').querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openDetail(tr.dataset.id));
   $('#main').querySelectorAll('[data-wday]').forEach(b => b.onclick = async () => { watchDay = b.dataset.wday; await loadWatchLog(); renderList(); });
+  $('#main').querySelectorAll('[data-first-msg]').forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Sending…';
+    try {
+      const r = await api('?action=first-message', { method:'POST', body: JSON.stringify({ account_id: b.dataset.firstMsg }) });
+      b.textContent = r.sent ? 'Sent' : 'Not sent: ' + (r.reason || 'try again');
+      if(!r.sent && r.reason === 'still reading the books') b.disabled = false;
+    } catch(e){ b.textContent = 'Could not send, try again'; b.disabled = false; }
+  });
   const evBtn = $('#main').querySelector('[data-reader-eval]');
   if(evBtn) evBtn.onclick = async () => { evBtn.disabled = true; evBtn.textContent = 'Testing… (about a minute)';
     try { await api('?action=reader-eval', { method:'POST' }); await loadUnderstanding(); } catch(e){ alert('The test didn’t run: ' + e.message); }
@@ -287,7 +295,7 @@ function watchLogHtml(){
   const head = '<h2>Margyn’s WhatsApp updates <button data-wday="today" class="' + (watchDay === 'today' ? 'on' : '') + '">Today</button><button data-wday="yesterday" class="' + (watchDay === 'yesterday' ? 'on' : '') + '">Yesterday</button></h2>';
   if(!watchLog) return '';
   if(watchLog.error) return '<div class="wlog">' + head + '<p class="muted">Could not load.</p></div>';
-  const rows = (watchLog.accounts || []).map(a => '<tr><td>' + escapeHtml(a.label) + (a.setup ? '<br><span class="muted" style="font-size:12px">' + escapeHtml(a.setup) + '</span>' : '') + '</td>' + WSLOTS.map(([k]) => '<td>' + watchCell(a.slots[k]) + '</td>').join('') + '</tr>').join('');
+  const rows = (watchLog.accounts || []).map(a => '<tr><td>' + escapeHtml(a.label) + (a.setup ? '<br><span class="muted" style="font-size:12px">' + escapeHtml(a.setup) + '</span>' : '') + (a.first_message_due ? '<br><button data-first-msg="' + escapeHtml(a.user_id) + '">Send first message now</button>' : '') + '</td>' + WSLOTS.map(([k]) => '<td>' + watchCell(a.slots[k]) + '</td>').join('') + '</tr>').join('');
   const note = watchLog.delivery_tracking ? 'Hover a status for the reason. Delivered and Read come from WhatsApp itself.'
     : 'WhatsApp delivery reports aren’t being stored yet (run 2026-10-04-whatsapp-delivery.sql), so a sent update shows as Sent, not Delivered or Read.';
   return '<div class="wlog">' + head + '<table><thead><tr><th>Account</th>' + WSLOTS.map(([, l]) => '<th>' + l + '</th>').join('') + '</tr></thead><tbody>'
