@@ -489,7 +489,7 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   if (snap.held) stand.push(HELD_LINE(snap));
   if (snap.recv_total && !isHeld(snap, 'receivables')) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
     (prev && prev.recv_total && !isHeld(prev, 'receivables') && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.' +
-    (newRule && snap.recv_late30 ? ' Late is now counted from when each customer usually pays you, not from the bill date, so don\'t compare it with earlier updates.' : ''));
+    (newRule && snap.recv_late30 ? ' Late is now counted from when each customer usually pays you, not from the bill date, so the late figure can\'t be compared with earlier updates.' : ''));
   // The Payables page counts everyone kept under creditors; say both parts so the two figures meet.
   if (snap.pay_total && !isHeld(snap, 'payables')) stand.push(`You owe suppliers ${inr(snap.pay_total)}` + (snap.pay_other >= threshold(ctx) ? `, and ${inr(snap.pay_other)} to commission agents, staff or family` : '') + '.');
   const mk = isoDay(ctx.today).slice(0, 7), dom = ctx.today.getUTCDate();
