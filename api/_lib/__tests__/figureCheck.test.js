@@ -87,6 +87,12 @@ await part('Entries that never arrived', () => {
   check('no balances sent: said to be uncompared, never passed', r.ok === false || r.checks.some((c) => c.ok === null && c.key === 'balance_receivables'), r.checks);
   const lost = book(); lost.ledgers = lost.ledgers.filter((l) => l.name !== 'Loom');
   check('an account left out of the sync: the accounts no longer net off', bad(FC.check(E.prepare(lost, { now: NOW }))).includes('trial_balance'));
+  // Tally's own Profit & Loss: ₹9 L, plus ₹30,000 more stock than in April.
+  const pl = (amt, fix) => { const b = book(); b.ledgers.push({ name: 'Profit & Loss A/c', parent: 'Primary', opening_balance: 0, closing_balance: amt }, { name: 'Stock', parent: 'Stock-in-Hand', opening_balance: -100000, closing_balance: -130000 }); if (fix) fix(b); return FC.check(E.prepare(b, { now: NOW })); };
+  const good = pl(930000);
+  check('profit agrees with Tally\'s own Profit & Loss, stock change allowed for', (good.checks.find((x) => x.key === 'tally_profit') || {}).ok === true && !bad(good).length, good.checks.filter((x) => x.ok !== true));
+  check('a rupee-level difference from Tally\'s own Profit & Loss holds profit', pl(930100).held.join() === 'profit', pl(930100).held);
+  check('an account sorted into the wrong place is caught by it', pl(930000, (b) => { const l = b.ledgers.find((x) => x.name === 'Rent'); l.parent = 'Suspense A/c'; l.primary_group = 'Suspense A/c'; }).held.includes('profit'));
   const cnt = (n) => bad(FC.check(read({ book: { diagnostics: { ledgers: { received: 11 }, vouchers: { months: { '2026-05': { tally: n } } } } } })));
   check('a month with fewer entries than Tally counted is reported; one with all of them isn\'t', cnt(8).includes('entry_count') && !cnt(7).length && !cnt(6).length, [cnt(8), cnt(7)]);
   check('fewer accounts than Tally sent is reported', bad(FC.check(read({ book: { diagnostics: { ledgers: { received: 12 } } } }))).includes('account_count'));

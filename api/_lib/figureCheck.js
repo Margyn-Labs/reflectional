@@ -177,12 +177,31 @@ function tallyChecks(ctx, { add, part, notes, an, wc, rows, fyFrom }) {
     add('sales', 'sales', p.net_sales, books, slack(rows.length), 'against the sales accounts\' own movement this year');
   });
 
+  // Tally's own Profit & Loss total arrives with every sync, as the balance of its "Profit & Loss A/c". It is worked out by
+  // Tally from everything in the file, so it proves sales, costs and how Margyn sorted them in one go. Tally's figure is
+  // after the change in stock and includes entries dated ahead; Margyn's is before stock and as of today, so both are added.
+  const isStock = (l) => ctx.cls(l.name) === 'stock';
+  const plAc = live.find((l) => /^profit\s*(&|and)\s*loss\s*(a\/?c|account)\.?$/i.test(String(l.name).trim()));
+  part('tally_profit', 'profit', () => {
+    const p = an.period || {}, fyStart = E.resolvePeriod('this_fy', ctx.now).from.toISOString().slice(0, 10);
+    if (!plAc || plAc.closing_balance == null || p.net_profit_pre_stock == null) return;
+    if (ours || from < fyStart || from > fyFrom) throw new Error('Tally\'s balances cover a different period from this year');
+    const o = open(plAc), own = new Set(Object.keys((ctx.book && ctx.book.overrides) || {}).map(k));
+    const tallys = -(sign * num(plAc.closing_balance) - (o ? sign * num(o.v) : 0)) - (movedSince(from).get(k(plAc.name)) || 0);
+    const stock = live.filter(isStock).reduce((t, l) => { const x = open(l); return t + (l.closing_balance == null ? 0 : sign * num(l.closing_balance) - (x ? sign * num(x.v) : 0)); }, 0);
+    let ahead = 0, byHand = 0;
+    if ((ctx.asOfGuard || {}).decision === 'backed_out') for (const v of ctx.future || []) if (v && v.is_cancelled !== true) for (const e of v.entries || []) if (e && PNL_BUCKET.has(ctx.cls(e.ledger))) ahead += num(e.amount);
+    // An account the owner placed by hand on the other side of the line from Tally's group is a choice, not a mistake.
+    for (const l of live) { if (!own.has(k(l.name))) continue; const here = PNL_BUCKET.has(ctx.cls(l.name)), there = P_AND_L.test(group(l)); if (here !== there) byHand += (here ? 1 : -1) * (movedSince(from).get(k(l.name)) || 0); }
+    add('tally_profit', 'profit', p.net_profit_pre_stock + stock + ahead - byHand, tallys, slack(rows.length / 10), 'with the change in stock and entries dated ahead, against Tally\'s own Profit & Loss');
+  });
   // Every account together: an entry moves two sides, so all closing balances net to what all openings net to. One
   // account left out of the sync breaks it.
   part('trial_balance', null, () => {
     if (ours) throw new Error('balances were brought forward by Margyn');
+    // Tally moves the Profit & Loss and stock accounts without an entry: they are checked above, and stand here at their entries.
     let cl = 0, op = 0, n = 0;
-    for (const l of live) { const o = open(l); if (l.closing_balance == null && !(o && num(o.v))) continue; n++; cl += num(balance(l)); if (o) op += sign * num(o.v); }
+    for (const l of live) { const o = open(l); if (l.closing_balance == null && !(o && num(o.v))) continue; n++; cl += num(l === plAc || isStock(l) ? rolledOn(l) : balance(l)); if (o) op += sign * num(o.v); }
     if (!n) throw new Error('Tally sent no balances');
     add('trial_balance', null, cl, op, slack(n * 10), `${n} accounts: closing balances net to the same as the openings`);
   });
