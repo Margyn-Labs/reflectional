@@ -164,6 +164,21 @@ await part('Kept after a sync, for Ops only', async () => {
   check('the agent\'s last report of each sync starts it', /afterSync\(inst\.user_id\)/.test(src.slice(src.indexOf('async function handleHealth'), src.indexOf('const agentDirective') > 0 ? undefined : src.length)));
 });
 
+await part('Receivables, and payment reminders, wait', async () => {
+  const was = td.loadTallyBook; let b = book({ drop: (x) => x.voucher_type === 'Receipt' && x.date === '2026-09-20', book: { diagnostics: { received_at: '2026-10-07T06:00:00Z' } } });
+  td.loadTallyBook = async () => b;
+  delete require.cache[require.resolve('../moneyModel')];
+  const err = console.error; console.error = () => {};
+  const M = require('../moneyModel');
+  let p = await M.positionForAccount('u', { now: NOW });
+  check('the list says its total isn\'t confirmed yet', p.receivables.coverage.tally.not_confirmed === true && p.payables.coverage.tally.not_confirmed !== true, p.receivables.coverage);
+  b = book(); p = await M.positionForAccount('u', { now: NOW });
+  check('and says nothing when it is', p.receivables.coverage.tally.not_confirmed === undefined, p.receivables.coverage);
+  console.error = err; td.loadTallyBook = was; delete require.cache[require.resolve('../moneyModel')];
+  const wa = fs.readFileSync(path.join(__dirname, '../../whatsapp.js'), 'utf8');
+  check('reminders leave such a list alone', /unchecked = tc\.basis === 'bills_not_checked' \|\| !!tc\.not_confirmed/.test(wa));
+});
+
 await part('Zoho Books and Odoo', () => {
   const z = () => { const b = book(); b.source = 'zoho'; b.source_name = 'Zoho Books'; b.bills = [{ direction: 'receivable', party_name: 'Asha', bill_ref: 'I1', bill_date: '2026-09-04', due_date: '2026-10-04', closing_balance: 400000 }, { direction: 'receivable', party_name: 'Bina', bill_ref: 'I2', bill_date: '2026-09-06', due_date: '2026-10-06', closing_balance: 600000 },
     { direction: 'payable', party_name: 'Mill', bill_ref: 'B1', bill_date: '2026-09-08', due_date: '2026-10-08', closing_balance: 110000 }]; return Object.assign(E.prepare(b, { now: NOW }), { source: 'zoho', source_name: 'Zoho Books' }); };

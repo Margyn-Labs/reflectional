@@ -324,6 +324,7 @@ async function loadRows(accountId, dir, ctx = {}) {
       rows.push(...r.value.rows);
       coverage[n] = { rows: r.value.rows.length, truncated: r.value.truncated, cap: MAX_ROWS };
       if (r.value.basis) Object.assign(coverage[n], { basis: r.value.basis, advances: r.value.advances, tie: r.value.tie });
+      if (r.value.not_confirmed) coverage[n].not_confirmed = true;
       if (r.value.no_credit_period) coverage[n].no_credit_period = r.value.no_credit_period;
     } else {
       errors[n] = String((r.reason && r.reason.message) || r.reason).slice(0, 200);
