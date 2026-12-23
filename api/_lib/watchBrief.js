@@ -227,6 +227,13 @@ function salesLine(m) {
   return m.invoices ? `New sales: ${inr(m.sales)} across ${m.invoices} invoice${m.invoices === 1 ? '' : 's'}.` : null;
 }
 
+/** The day an earlier morning's figures are from, in words: 'yesterday' only when it was (23 Dec 2026). */
+function dayBefore(day, today) {
+  const gap = Math.round((Date.parse(today) - Date.parse(day)) / DAY);
+  if (gap === 1 || !Number.isFinite(gap)) return 'yesterday';
+  const d = new Date(Date.parse(day));
+  return `${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]}`;
+}
 /** "up ₹2.1 L since yesterday morning" or null when it barely moved. */
 function moved(now, before, since, ctx) {
   if (now == null || before == null) return null;
@@ -454,11 +461,11 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   // Figures from a sync before today say so on the line itself: the WhatsApp template carries this section without
   // the heading that names the sync (26 Oct 2026: Saturday's ₹13.9 L went out on Monday as today's cash).
   const asOf = ctx.lastSync && istDay(ctx.lastSync) !== snap.day ? ` (books as of ${istStamp(ctx.lastSync)})` : '';
-  if (snap.cash != null) stand.push(`Bank and cash ${inr(snap.cash)}${asOf}` + (prev && prev.day !== snap.day ? `, ${moved(snap.cash, prev.cash, 'yesterday morning', ctx)}` : '') +
+  if (snap.cash != null) stand.push(`Bank and cash ${inr(snap.cash)}${asOf}` + (prev && prev.day !== snap.day ? `, ${moved(snap.cash, prev.cash, `${dayBefore(prev.day, snap.day)} morning`, ctx)}` : '') +
     (snap.borrowed ? `. Overdraft and loans ${inr(snap.borrowed)}` : '') + '.');
   else if (halfSynced(snap)) stand.push(HALF_SYNC_LINE(ctx));
   if (snap.recv_total) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
-    (prev && prev.recv_total ? ` (${moved(snap.recv_total, prev.recv_total, 'yesterday', ctx)})` : '') + '.');
+    (prev && prev.recv_total ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
   if (snap.pay_total) stand.push(`You owe suppliers ${inr(snap.pay_total)}.`);
   const mk = isoDay(ctx.today).slice(0, 7), dom = ctx.today.getUTCDate();
   const mtd = ctx.rows.filter((r) => r.mk === mk && r.dt <= ctx.today).reduce((s, r) => s + r.sales - r.returns, 0);
