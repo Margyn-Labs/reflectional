@@ -196,6 +196,13 @@ function documentChecks(ctx, { add, part, wc, rows, fyFrom, an }) {
     for (const r of rows) if (r.day >= fyFrom) for (const l of r.lines) if (l.bucket === 'sales') { books += num(l.amount); n++; }
     add('sales', 'sales', p.net_sales, books, slack(n), 'against the sales accounts\' own entries this year');
   });
+  part('profit', 'profit', () => {
+    const p = an.period || {};
+    if (p.net_profit_pre_stock == null) return;
+    let books = 0, n = 0;
+    for (const r of rows) if (r.day >= fyFrom) for (const l of r.lines) if (PNL_BUCKET.has(l.bucket)) { books += num(l.amount); n++; }
+    add('profit', 'profit', p.net_profit_pre_stock, books, slack(n), 'against every income and expense entry this year');
+  });
   part('balance_cash', 'cash', () => {
     const cd = E.cashAndDebt(ctx).raw;
     const own = (ctx.ledgers || []).filter((l) => l && l.closing_balance != null && ['bank', 'cash', 'bank_od'].includes(ctx.cls(l.name)));

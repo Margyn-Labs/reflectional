@@ -135,7 +135,8 @@
       label: 'Payables', aliases: ['payables', 'what i owe', 'bills due', 'creditors'],
       what: 'What you owe vendors, one line per vendor, same rules as receivables.',
       formula: 'One line per vendor from the most trusted source, others compared not added. "Due in 30 days" (the vital) = bills whose due date is within 30 days, plus bills with no due date.',
-      notes: ['When Tally doesn\'t keep supplier bills one by one (most suppliers bought from last month have no open bill), Tally\'s few stray bills are not used. Each supplier\'s open bills are rebuilt from the entries: opening balance first, then purchases; payments, returns and debit notes settle the oldest first. Due date = bill date + how many days you usually take to pay that supplier (else everyone\'s usual); a balance carried from last year is dated 1 April. Money paid ahead to a supplier is shown apart, never netted against what you owe others.'],
+      notes: ['When Tally doesn\'t keep supplier bills one by one (most suppliers bought from last month have no open bill), Tally\'s few stray bills are not used. Each supplier\'s open bills are rebuilt from the entries: opening balance first, then purchases; payments, returns and debit notes settle the oldest first. Due date = bill date + how many days you usually take to pay that supplier (else everyone\'s usual); a balance carried from last year is dated 1 April. Money paid ahead to a supplier is shown apart, never netted against what you owe others.',
+        'When Tally does keep supplier bills one by one, a supplier whose bills add up to their ledger keeps them; one whose bills don\'t is rebuilt from the entries the same way, so the total is always what the ledgers say (23 Dec 2026).'],
       inputs: ['paySoon'],
       code: '19-pages.js mgMoneyGroups; 15-scoring.js tallyInputCandidates; api/_lib/moneyModel.js loadTally; cashFlowModel.js supplierOpenItems', page: 'payables'
     },
