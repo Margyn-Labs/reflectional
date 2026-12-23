@@ -603,10 +603,13 @@ async function resolveAndSaveSnapshot(){
   if(typeof mgLoadMargin === 'function' && (typeof mgBooksConnected === 'function' ? mgBooksConnected() : (typeof tallyConnected !== 'undefined' && tallyConnected))){
     try { await mgLoadMargin(); if(typeof mgMarginFresh === 'function') await mgMarginFresh(); } catch(e){}   // a reading is saved from this sync's figures
   }
-  // Zoho / Odoo receivables and bills due come from the Receivables / Payables list (booksPositionFor); load it first.
-  // Tally keeps its own timing (1 Nov 2026: Tally's score unchanged).
-  if(typeof mgLoadPosition === 'function' && !mgPos && ((typeof zohoConnected !== 'undefined' && zohoConnected) || (typeof odooConnected !== 'undefined' && odooConnected))){
+  // Receivables and bills due come from the Receivables / Payables list, for every books system; load it first.
+  // Tally used to go ahead without it, so a reading saved early was scored on Tally's raw bill list: bills long
+  // paid but never matched, and a few stray supplier bills (23 Dec 2026).
+  const onTally = typeof tallyData !== 'undefined' && !!(tallyData && tallyData.connected);
+  if(typeof mgLoadPosition === 'function' && !mgPos && (onTally || (typeof zohoConnected !== 'undefined' && zohoConnected) || (typeof odooConnected !== 'undefined' && odooConnected))){
     try { await mgLoadPosition(); } catch(e){}
+    if(onTally && !mgPos) return false;   // no list, no new reading: the last one stands until it loads
   }
 
   const { inputs, provenance, conflicts, hasConnectorInput } = resolveSnapshotInputs();

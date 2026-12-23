@@ -301,7 +301,7 @@ async function handleSummary(req, res) {
     const t = v.voucher_type || 'Other';
     byType[t] = (byType[t] || 0) + 1;
     const ms = dateMs(v.date);
-    if (!Number.isNaN(ms) && ms >= cutoff) {
+    if (!Number.isNaN(ms) && ms >= cutoff && ms <= Date.now()) {   // an entry dated ahead hasn't happened yet
       const amt = Math.abs(Number(v.amount) || 0);
       const bt = v.voucher_base || t;
       if (/\bsales?\b/i.test(bt) && !/credit|return|order/i.test(bt)) sales30 += amt;

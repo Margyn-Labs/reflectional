@@ -391,6 +391,16 @@ function wireDscroll(root){
     sync();
   });
 }
+/* What is owed either way, from the same list as Receivables and Payables. Tally's raw bill list only stands in
+   until that has loaded: it keeps bills that were paid but never matched. */
+function tallyOwedNow(b){
+  const P = typeof mgPos !== 'undefined' ? mgPos : null;
+  if(!P || !P.receivables || !P.payables) return { recv:b.receivable_total || 0, pay:b.payable_total || 0, overdue:b.overdue_total || 0 };
+  const rows = side => side.groups.filter(g => g.primary === 'tally').flatMap(g => (g.by.tally && g.by.tally.rows) || []);
+  const sum = r => r.reduce((t, x) => t + (Number(x.amount) || 0), 0);
+  const recv = rows(P.receivables), pay = rows(P.payables);
+  return { recv:sum(recv), pay:sum(pay), overdue:sum(recv.concat(pay).filter(x => x.days != null && x.days < 0)) };
+}
 function renderTallyTab(){
   const notConn = document.getElementById('tallyNotConnected');
   const content = document.getElementById('tallyTabContent');
@@ -424,9 +434,10 @@ function renderTallyTab(){
       ? (tCash.count + (tCash.count === 1 ? ' ledger' : ' ledgers') + ', overdraft excluded. Feeds Cash Position and Working Capital Runway.')
       : 'No bank or cash-in-hand ledger carried a closing balance in this sync.';
   }
-  document.getElementById('tvRecvVal').textContent = inr(b.receivable_total || 0);
-  document.getElementById('tvPayVal').textContent = inr(b.payable_total || 0);
-  document.getElementById('tvOverdueVal').textContent = inr(b.overdue_total || 0);
+  const owed = tallyOwedNow(b);
+  document.getElementById('tvRecvVal').textContent = inr(owed.recv);
+  document.getElementById('tvPayVal').textContent = inr(owed.pay);
+  document.getElementById('tvOverdueVal').textContent = inr(owed.overdue);
   document.getElementById('tvSalesVal').textContent = inr(v.sales_30d || 0);
   document.getElementById('tvReceiptsVal').textContent = inr(v.receipts_30d || 0);
   const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);

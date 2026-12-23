@@ -212,5 +212,28 @@ part('Smaller ones', () => {
   check('sales with no items: said so, not "Tally hasn\'t sent them yet"', /carry no items/.test(E.products(c, {}).note || ''), E.products(c, {}).note);
 });
 
+/* The app's own files, run the way the browser does. */
+const fs = require('fs'), path = require('path'), vm = require('vm'), appJs = (f) => fs.readFileSync(path.join(__dirname, '../../../app/js', f), 'utf8');
+const POS = { receivables: { coverage: { tally: { basis: 'bills_tied_to_ledgers' } }, groups: [{ primary: 'tally', by: { tally: { rows: [{ amount: 300, days: -10 }, { amount: 200, days: 5 }] } } }] },
+  payables: { coverage: { tally: { basis: 'supplier_ledgers' } }, groups: [{ primary: 'tally', by: { tally: { rows: [{ amount: 9000, days: -3 }] } } }] } };
+const RAW = { receivable_total: 43000, payable_total: 25, overdue_total: 43025, receivable_over_90: 40000, payable_due_30d: 25 };
+async function reading(canLoad) {
+  const saved = [], g = vm.createContext({ console: { error() {}, log() {} }, Math, Number, isFinite, Date, JSON, Object, Array, String, Promise, daysFromToday: () => 0, mgMarCompany: '', receivables: [], payables: [], SAVED: saved,
+    zohoConnected: false, zohoVitals: null, odooConnected: false, odooStatus: null, currentUser: { id: 'u' }, mgPos: null, mgMar: { books_source: 'tally', pnl: [], gst_estimate: [] }, snapshots: [],
+    tallyData: { connected: true, bills: RAW, vouchers: { sales_30d: 1000 }, ledgers: { items: [] } }, logLedgerEvent: async () => {} });
+  g.mgLoadPosition = async () => { if (canLoad) g.mgPos = POS; };
+  vm.runInContext(appJs('15-scoring.js') + '\n;saveSnapshot = async (x) => { SAVED.push(x); }; this.__go = resolveAndSaveSnapshot;', g);
+  await g.__go();
+  return saved;
+}
+(async () => {
+  console.log('The app');
+  const a = await reading(true).catch((e) => [{ err: e.message }]);
+  check('a Pulse reading waits for the list of who owes what (₹500 and ₹9,000), not Tally\'s raw bills', a.length === 1 && a[0].recvTotal === 500 && a[0].paySoon === 9000, a);
+  const b = await reading(false).catch((e) => [{ err: e.message }]);
+  check('and if that list can\'t load, no wrong reading is saved', b.length === 0, b);
+  let o = {}; try { const g = vm.createContext({ Number, mgPos: POS }); const src = appJs('11-connectors.js'), at = src.indexOf('function tallyOwedNow'); vm.runInContext(src.slice(at, src.indexOf('function renderTallyTab')) + ';this.f = tallyOwedNow;', g); o = g.f(RAW); } catch (e) { o = { err: e.message }; }
+  check('the Tally tab shows those same totals', o.recv === 500 && o.pay === 9000 && o.overdue === 9300, o);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+})();
