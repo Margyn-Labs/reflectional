@@ -52,6 +52,7 @@ function mgOpenParty(dir, key){
     '<div class="mg-dl">' +
       '<div><span>' + (dir === 'recv' ? 'Owes you' : 'You owe') + '</span><b>' + escapeHtml(fmtINR(g.amount)) + '</b></div>' +
       '<div><span>Overdue</span><b class="' + (g.overdue ? 'neg' : '') + '">' + escapeHtml(fmtINR(g.overdue)) + '</b></div>' +
+      (rows.some(r => r.usual != null) ? '<div><span>Late after</span><b class="txt">' + rows.find(r => r.usual != null).usual + ' days, when they usually pay</b></div>' : '') +
       '<div><span>Open ' + (dir === 'recv' ? 'invoices' : 'bills') + '</span><b>' + g.invoices + '</b></div>' +
       '<div><span>Agreement</span><b>' + mgAgreeBadge(g) + '</b></div>' +
       '<div><span>Figures from</span><b class="txt">' + escapeHtml(MG_SRC_NAME[g.primary]) + '</b></div>' +
@@ -65,7 +66,7 @@ function mgOpenParty(dir, key){
       const h = mgSourceHealth(s);
       const b = g.by[s];
       return '<div class="mg-src-block"><div class="mg-src-block-h">' + mgLogo(s) + '<b>' + escapeHtml(MG_SRC_NAME[s]) + '</b><span class="mg-fine">' + escapeHtml(h.text || '') + '</span><span class="mg-src-amt">' + escapeHtml(fmtINR(b.amount)) + '</span></div>' +
-        b.rows.map(r => '<div class="mg-src-row"><span class="mg-mono">' + escapeHtml(r.ref || '—') + '</span><span>' + (r.due ? 'Due ' + escapeHtml(fmtDay(r.due)) : 'No due date') + '</span><span class="mg-mono">' + mgNum(r.amount) + '</span></div>').join('') + '</div>';
+        b.rows.map(r => '<div class="mg-src-row"><span class="mg-mono">' + escapeHtml(r.ref || '—') + '</span><span>' + (r.due ? (r.usual != null ? 'Usually paid by ' : 'Due ') + escapeHtml(fmtDay(r.due)) : 'No due date') + '</span><span class="mg-mono">' + mgNum(r.amount) + '</span></div>').join('') + '</div>';
     }).join('') +
     (g.status === 'conflict' ? '<div class="mg-fc-callout warn">Sources differ by ' + escapeHtml(fmtINR(g.diff)) + '. Margyn uses ' + escapeHtml(MG_SRC_NAME[g.primary]) + ' and flags the difference; it never averages them.</div>' : '');
   const ev = ((typeof ledgerEvents !== 'undefined' && ledgerEvents) || []).filter(e => normPartyName(e.party_name) === g.key);

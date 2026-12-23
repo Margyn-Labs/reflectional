@@ -127,6 +127,7 @@ function tieVerdict(ctx, parties, now, prior) {
 /** True when this read's balances and entries don't agree yet (tieVerdict): no cash figure, no "fell with no receipt". */
 const halfSynced = (snap) => !!(snap && snap.tie && snap.tie.ok === false);
 const isHeld = (snap, ...f) => !!(snap && snap.held && f.some((x) => snap.held.includes(x)));
+const sameLate = (a, b) => !!a && !!b && (a.late_rule || '') === (b.late_rule || '');
 const HELD_LINE = (snap) => { const w = snap.held.map((x) => FIG.LABEL[x]).filter(Boolean); return `I'm still matching ${w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w[0]} with your books after the last sync, so I'll give ${w.length > 1 ? 'those figures' : 'that figure'} once they agree.`; };
 /** A finding that rests on a figure still being matched waits with it. */
 const POINT_FIGURE = { late: 'receivables', newly_overdue: 'receivables', old_debts: 'receivables', overdue_total: 'receivables', short_paid: 'receivables', slipping: 'receivables', collection_days: 'receivables',
@@ -168,6 +169,8 @@ function snapshot(ctx, fc, now, prior) {
     cash, borrowed, tie: tie || undefined,
     recv_total: Math.round([...owed.values()].reduce((s, g) => s + g.owed, 0)),
     recv_late30: Math.round([...owed.values()].reduce((s, g) => s + g.late30, 0)),
+    // How "late" was counted: two updates are compared only when it was the same way (usualPay.js).
+    late_rule: ctx.bills.some((b) => b.usual_days != null) ? 'usual' : undefined,
     pay_other: Math.round(E.billRows(ctx, 'payable').filter((b) => b.kind && b.kind !== 'trade').reduce((s, b) => s + b.amount, 0)),
     pay_total: Math.round(pay.reduce((s, b) => s + b.amount, 0)),
     parties, points: [],
@@ -360,8 +363,8 @@ function deepInsights(ctx, fc) {
     if (age < c.habit_days * 1.4 || age - c.habit_days < 10) continue;
     out.push({ key: 'insight:slow:' + norm(c.party), kind: 'insight_slow', party: c.party, severity: 'low', impact: oldest.amount,
       title: `${nice(c.party)} usually pays in about ${Math.round(c.habit_days)} days, but their ${inr(oldest.amount)} bill${oldest.ref ? ' ' + oldest.ref : ''} from ${E.dayStr(oldest.date)} is ${age} days old. ` +
-        (oldest.late > 0 ? `It's only ${oldest.late} day${oldest.late === 1 ? '' : 's'} past due on paper, ` : 'It isn\'t overdue on paper yet, ') +
-        'but for them this is slow. A check-in now is easier than a chase later.' });
+        (oldest.usual != null ? '' : oldest.late > 0 ? `It's only ${oldest.late} day${oldest.late === 1 ? '' : 's'} past due on paper, ` : 'It isn\'t overdue on paper yet, ') +
+        (oldest.usual != null ? 'For them this is slow. ' : 'but for them this is slow. ') + 'A check-in now is easier than a chase later.' });
   }
 
   // 2. A small customer carrying a big share of the late money.
@@ -471,6 +474,7 @@ function fit(sections, foot) {
 const comparable = (before, snap) => (before && snap && before.basis === snap.basis ? before : null);
 
 function morning(ctx, fc, snap, prev, points, insight, o) {
+  const newRule = !!(prev && snap.late_rule === 'usual' && !sameLate(prev, snap));
   prev = comparable(prev, snap);
   const opt = o || {};
   const head = `${previewTag(opt)}Good morning${greetingName(opt.firstName)}. ${asOfLine(ctx)}`;
@@ -484,7 +488,8 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   else if (halfSynced(snap)) stand.push(HALF_SYNC_LINE(ctx));
   if (snap.held) stand.push(HELD_LINE(snap));
   if (snap.recv_total && !isHeld(snap, 'receivables')) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
-    (prev && prev.recv_total && !isHeld(prev, 'receivables') && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
+    (prev && prev.recv_total && !isHeld(prev, 'receivables') && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.' +
+    (newRule && snap.recv_late30 ? ' Late is now counted from when each customer usually pays you, not from the bill date, so the late figure can\'t be compared with earlier updates.' : ''));
   // The Payables page counts everyone kept under creditors; say both parts so the two figures meet.
   if (snap.pay_total && !isHeld(snap, 'payables')) stand.push(`You owe suppliers ${inr(snap.pay_total)}` + (snap.pay_other >= threshold(ctx) ? `, and ${inr(snap.pay_other)} to commission agents, staff or family` : '') + '.');
   const mk = isoDay(ctx.today).slice(0, 7), dom = ctx.today.getUTCDate();
@@ -552,7 +557,7 @@ function weekReview(ctx, snap, hist) {
     `Sales ${inr(last.sales)}${cmp(last.sales, before.sales)}`,
     `Paid out ${inr(last.out_total)}${cmp(last.out_total, before.out_total)}`];
   const wkAgo = ((snap.hist || hist || []).find((h) => h.day === isoDay(new Date(ctx.today.getTime() - 7 * DAY))));
-  if (wkAgo && wkAgo.recv_late30 != null && !isHeld(snap, 'receivables')) {
+  if (wkAgo && wkAgo.recv_late30 != null && sameLate(wkAgo, snap) && !isHeld(snap, 'receivables')) {
     const d = snap.recv_late30 - wkAgo.recv_late30;
     lines.push(`Late money ${inr(snap.recv_late30)}, ${Math.abs(d) < threshold(ctx) ? 'about the same as a week ago' : `${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} on a week ago`}.`);
   }
@@ -673,7 +678,7 @@ function pulse(ctx, fc, snap, last, morningSnap, deadlines, o) {
   // Late money down since the morning: said again only when it has fallen a further step since the last time it
   // was said, and never when the two figures read the same (24 Oct 2026: "down to ₹1.51 Cr, from ₹1.51 Cr";
   // 23 Oct: "down to ₹1.48 Cr from ₹1.75 Cr" at 12:30 and again at 3 pm).
-  if (ms && ms.recv_late30 && ms.recv_late30 - snap.recv_late30 >= t && inr(snap.recv_late30) !== inr(ms.recv_late30)) {
+  if (ms && ms.recv_late30 && sameLate(ms, snap) && ms.recv_late30 - snap.recv_late30 >= t && inr(snap.recv_late30) !== inr(ms.recv_late30)) {
     const before = [...said].filter((k) => /^late_down:\d{5,}$/.test(k)).map((k) => Number(k.slice(10)));
     const lastSaid = before.length ? Math.min(...before) : null;
     const repeat = [...said].some((k) => /^late_down:\d{1,4}$/.test(k)) && lastSaid == null;   // said today in the old form: once is enough
@@ -806,7 +811,7 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
     const vs = [`Collected ${inr(custIn)} (usual ${inr(usual.collected)}) ${arrow(custIn, usual.collected)}`,
       `Sales ${inr(m.sales)} (usual ${inr(usual.sales)}) ${arrow(m.sales, usual.sales)}`,
       `Paid out ${inr(m.out_total)} (usual ${inr(usual.out)}) ${arrow(m.out_total, usual.out)}`];
-    if (ms && ms.recv_late30 != null && !isHeld(snap, 'receivables') && !isHeld(ms, 'receivables')) { const d = snap.recv_late30 - ms.recv_late30; vs.push(`Late money ${inr(snap.recv_late30)}` + (Math.abs(d) >= threshold(ctx) ? `, ${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} today ${d < 0 ? '↓' : '↑'}` : ', unchanged today')); }
+    if (ms && ms.recv_late30 != null && sameLate(ms, snap) && !isHeld(snap, 'receivables') && !isHeld(ms, 'receivables')) { const d = snap.recv_late30 - ms.recv_late30; vs.push(`Late money ${inr(snap.recv_late30)}` + (Math.abs(d) >= threshold(ctx) ? `, ${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} today ${d < 0 ? '↓' : '↑'}` : ', unchanged today')); }
     day.push('', '*Today against a usual day*', vs.join('\n'));
   }
 

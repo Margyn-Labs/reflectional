@@ -94,8 +94,10 @@ async function prepare(userId, partyQuery) {
   const savedPhone = (target && target.contact_phone) || (party && party.phone) || '';
   const phone = waNumber(savedPhone) || waNumber(party && party.phone) || '';
   const n = target ? Number(target.chases_sent) || 0 : 0;
-  const tier = chase.resolveTier(n, item.due || null, config, target ? Number(target.broken_promise_count) || 0 : 0);
-  const msg = chase.buildChaseMessage({ tier, tonePreset: config.tone_preset, businessName, invoiceRef: item.ref, amount: item.amount, dueDate: item.due });
+  // With no agreed due date the customer is asked for the payment, not told how late it is.
+  const agreed = item.usual ? null : item.due || null;
+  const tier = chase.resolveTier(n, agreed, config, target ? Number(target.broken_promise_count) || 0 : 0);
+  const msg = chase.buildChaseMessage({ tier, tonePreset: config.tone_preset, businessName, invoiceRef: item.ref, amount: item.amount, dueDate: agreed });
   // The same refusals as the 10:30 run, plus one a day: a customer on the business opt-out list (replied STOP),
   // switched off, a wrong number, inside a promise to pay, or already reminded in the last 20 hours.
   const optedOut = !!phone && Array.isArray(config.opt_out) && config.opt_out.map(digits).includes(phone);
@@ -142,7 +144,7 @@ async function send(userId, prep) {
   if (!target) {
     const rows = await insertRows('whatsapp_chase_targets', [{
       user_id: userId, receivable_id: item.receivable_id, party_id: party ? party.id : null, party_name: item.party || 'Customer',
-      contact_phone: phone, amount: Number(item.amount) || 0, due_date: item.due || null, invoice_ref: item.ref || null,
+      contact_phone: phone, amount: Number(item.amount) || 0, due_date: item.usual ? null : item.due || null, invoice_ref: item.ref || null,
       state: 'active', current_tier: tier, next_chase_at: null
     }], { onConflict: 'user_id,receivable_id', merge: false }).catch(() => null);
     target = (Array.isArray(rows) && rows[0]) || (await selectRows('whatsapp_chase_targets', `select=*&user_id=eq.${userId}&receivable_id=eq.${encodeURIComponent(item.receivable_id)}&limit=1`).catch(() => []))[0] || null;
@@ -167,7 +169,7 @@ async function send(userId, prep) {
     // A books customer gets automatic follow-ups only where Chase covers books ("Customers from your books"):
     // otherwise the manual-only 10:30 run doesn't track them, and a one-off stays a one-off.
     const followUp = remindersState(dep) === 'on' && (item.src === 'manual' || config.include_connectors === true);
-    const nextAt = followUp ? chase.nextChaseAt(item.due || null, n + 1, config, new Date()) : null;
+    const nextAt = followUp ? chase.nextChaseAt(item.usual ? null : item.due || null, n + 1, config, new Date()) : null;
     await updateRows('whatsapp_chase_targets', `id=eq.${target.id}`, { chases_sent: n + 1, current_tier: tier, last_chase_at: nowIso, contact_phone: phone,
       next_chase_at: nextAt && n + 1 < config.max_chases ? nextAt.toISOString() : null }).catch(() => {});
   }

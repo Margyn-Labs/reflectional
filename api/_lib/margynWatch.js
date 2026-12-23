@@ -605,7 +605,7 @@ async function watchAccountInner(userId, opts) {
       // Customers flagged as gone quiet or buying less: an order from them during the day is good news.
       snap.watchlist = all.filter((x) => x.party && (x.kind === 'quiet' || x.kind === 'insight_shrinking')).slice(0, 20).map((x) => ({ party: x.party, kind: x.kind }));
       // Two weeks of mornings, for Monday's "late money against a week ago".
-      snap.hist = [{ day: snap.day, cash: snap.cash, recv_total: snap.recv_total, recv_late30: snap.recv_late30 }]
+      snap.hist = [{ day: snap.day, cash: snap.cash, recv_total: snap.recv_total, recv_late30: snap.recv_late30, late_rule: snap.late_rule }]
         .concat(((snaps.morning && snaps.morning.hist) || []).filter((h) => h.day !== snap.day)).slice(0, 14);
       await saveSnap(userId, 'morning', snap);
       await saveSnap(userId, 'last', snap);

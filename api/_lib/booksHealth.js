@@ -285,7 +285,7 @@ function checkOldDebts(ctx, found, scope) {
   scope.set('old_debt', null);
   const by = new Map();
   for (const b of bills) {
-    const late = num(b.overdue_days);
+    const late = num(b.overdue_days) + num(b.usual_days);   // how long it has been owed: from its date where no credit period was agreed
     if (late <= 365) continue;
     const k = keyOf(b.party_name);
     const g = by.get(k) || { party: b.party_name, amount: 0, bills: 0, oldest: 0 };
@@ -297,7 +297,7 @@ function checkOldDebts(ctx, found, scope) {
     found.push({
       key: 'old_debt:' + k, kind: 'old_debt', party: g.party, amount: r0(g.amount), severity: severityFor(ctx, g.amount),
       title: `${nice(g.party)}: ${inr(g.amount)} owed for over a year`,
-      detail: `${plural(g.bills, 'bill')} from ${nice(g.party)}, the oldest ${g.oldest.toLocaleString('en-IN')} days late. Money this old is rarely collected by reminders alone.`,
+      detail: `${plural(g.bills, 'bill')} from ${nice(g.party)}, the oldest ${g.oldest.toLocaleString('en-IN')} days ${bills.some((b) => keyOf(b.party_name) === k && b.usual_days != null) ? 'old' : 'late'}. Money this old is rarely collected by reminders alone.`,
       fix: `Decide for ${nice(g.party)}: settle (agree an amount), chase once more, or write it off as a bad debt in the books so receivables stay true.`,
       decision: true
     });

@@ -227,8 +227,8 @@ async function readRows(inList) {
     throw last;
   };
   const ledgerQ = async () => {
-    try { return await pagedAll('tally_ledgers', `select=name,parent,primary_group,opening_balance,closing_balance,company_name&install_id=in.${inList}&order=name.asc,tally_guid.asc`, LEDGER_CAP); }
-    catch (e) { return await pagedAll('tally_ledgers', `select=name,parent,opening_balance,closing_balance,company_name&install_id=in.${inList}&order=name.asc,tally_guid.asc`, LEDGER_CAP); }
+    try { return await pagedAll('tally_ledgers', `select=name,parent,primary_group,opening_balance,closing_balance,company_name,synced_at&install_id=in.${inList}&order=name.asc,tally_guid.asc`, LEDGER_CAP); }
+    catch (e) { return await pagedAll('tally_ledgers', `select=name,parent,opening_balance,closing_balance,company_name,synced_at&install_id=in.${inList}&order=name.asc,tally_guid.asc`, LEDGER_CAP); }
   };
   const [L, B, V] = await Promise.all([
     ledgerQ(),
@@ -255,8 +255,8 @@ async function readRows(inList) {
 
 /** The synced rows for these installs as of their last sync: this instance's copy, else the saved file, else the tables. */
 async function snapshotFor(userId, inst, fresh) {
-  // v2: rows carry their company file; a copy saved before that is read again from the tables.
-  const snapKey = `v8|${inst.company || ''}|${inst.chosen.map((i) => i.id).sort().join(',')}|${inst.lastSync || ''}`;
+  // v2: rows carry their company file; a copy saved before that is read again from the tables. v9: ledgers say when they were read.
+  const snapKey = `v9|${inst.company || ''}|${inst.chosen.map((i) => i.id).sort().join(',')}|${inst.lastSync || ''}`;
   const mk = userId + '|' + snapKey;
   const hit = _cache.get(mk);
   if (!fresh && hit && Date.now() - hit.at < CACHE_MS) return { snap: hit.snap, key: snapKey, from: 'memory' };

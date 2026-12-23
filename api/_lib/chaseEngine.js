@@ -220,7 +220,9 @@ function timingPhrase(tier, dueDate) {
     if (od === null) return 'shortly';
     return od >= 0 ? 'today' : `in ${-od} day${od === -1 ? '' : 's'}`;
   }
-  if (od === null || od <= 0) return 'now due';
+  // No agreed due date: ask for the payment, and never tell the customer they are so many days late.
+  if (od === null) return tier === 'due' ? 'for payment' : 'pending payment';
+  if (od <= 0) return 'now due';
   // The "due" templates read "is due {{4}}": a late invoice there is "is due and now 303 days overdue",
   // not "is due 303 days overdue" (30 Oct 2026, first Zoho chase on MARGYN DEMO).
   if (tier === 'due') return `and now ${od} day${od === 1 ? '' : 's'} overdue`;
@@ -586,13 +588,15 @@ function chaseItemsFromPosition(groups) {
     const ask = late.length ? late : rows;
     const byDue = ask.slice().sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')));
     const refs = byDue.map((r) => r.ref).filter((x) => x && !NOT_A_BILL.test(x));
-    const id = stableChaseId(src, g.key);
+    const id = stableChaseId(src, g.key), first = byDue.find((r) => r.due) || {};
     openIds.add(id);
     items.push({
       receivable_id: id,
       party: g.party,
       amount: Math.round(ask.reduce((t, r) => t + (Number(r.amount) || 0), 0) * 100) / 100,
-      due: (byDue.find((r) => r.due) || {}).due || null,
+      due: first.due || null,
+      // Late by how this customer usually pays, with no agreed date (usualPay.js): fine for deciding when, never quoted to them.
+      ...(ask.some((r) => r.usual != null) ? { usual: true } : {}),
       ref: refs.length ? refs[0] + (ask.length > 1 ? ` + ${ask.length - 1} more` : '') : null,
       src, key: g.key
     });

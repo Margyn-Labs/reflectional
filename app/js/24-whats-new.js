@@ -16,6 +16,17 @@
    ============================================================ */
 const MG_RELEASES = [
   {
+    id:'2026-12-23-usual-pay', date:'23 Dec 2026', title:'“Late” now follows how each customer really pays',
+    items:[
+      { t:'Late means later than usual, customer by customer', what:'Many bills in Tally have no credit period, and Margyn used to count them as late from the day they were made. Now each one is late only after the time that customer usually takes to pay you, worked out from their last six months and updated as they pay. Your late total will look lower: the rest is money still arriving at its normal time.',
+        how:'Open <b>Receivables</b> and click a customer to see their usual time. If you set a credit period in Tally, Margyn uses that instead. Nothing to do if you use Zoho Books or Odoo.' },
+      { t:'See who has started paying slower', what:'Margyn compares each customer’s last 60 days with the four months before.',
+        how:'Ask <b>“who is taking longer to pay me?”</b>' },
+      { t:'Balances right even while Tally is being updated', what:'An entry made in Tally just as Margyn was reading it could leave that customer, supplier or bank balance off until the next update. Margyn now matches each balance to the entries, account by account, and waits to show a total it can’t match.',
+        how:'Nothing to do.' }
+    ]
+  },
+  {
     id:'2026-12-23-number-truth', date:'23 Dec 2026', title:'Your numbers, rechecked entry by entry',
     items:[
       { t:'GST, money in and out, and what you owe', what:'We rebuilt every figure from the entries in your books and corrected the ones that were off. The GST estimate no longer gets cancelled out by month-end adjustment entries. Money in and out counts what really moved through your bank, cash and overdraft. What you owe suppliers is the same on every page.',

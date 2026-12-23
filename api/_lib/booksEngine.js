@@ -282,6 +282,8 @@ function prepare(book, opts) {
     future: asOf.future,
     // Did Tally's balances already stop at today? (tallyAnalytics.asOfToday's tie-out guard; books health reads it)
     asOfGuard: asOf.guard,
+    // Entries newer than Tally's balances: what each balance was brought up by, and what couldn't be settled (figureCheck.js holds it).
+    balancesBehind: asOf.behind || null,
     avgMonthlySales,
     // What counts as "worth mentioning" scales with the business: 0.5% of a month's sales, at least ₹50,000.
     material: Math.max(50000, 0.005 * avgMonthlySales)
@@ -300,6 +302,8 @@ function prepare(book, opts) {
       try { const t = require('./billTieOut').tieSuppliers(ctx); ctx.bills = t.bills; ctx.supplierTie = t.summary; }
       catch (e) { /* keep Tally's bills */ }
     }
+    // Bills with no credit period are late once that customer's usual payment time has passed (usualPay.js).
+    try { require('./usualPay').apply(ctx); } catch (e) { console.error('[books] usual payment time failed:', e.message); }
   }
   moneyByRow(ctx);
   // What is owed both ways, days to get paid and each customer's row, once, for every answer (billTieOut.tieWorkingCapital).
@@ -713,6 +717,7 @@ function billRows(ctx, direction) {
     .map((b) => {
       const o = { party: b.party_name || 'Unknown', ref: b.bill_ref || null, date: A.parseDate(b.bill_date), due: A.parseDate(b.due_date), amount: Math.abs(num(b.closing_balance)), late: b.overdue_days == null ? 0 : num(b.overdue_days) };
       if (CF) o.kind = CF.creditorKindOf(ctx, o.party);
+      if (b.usual_days != null) o.usual = b.usual_days;
       return o;
     })
     .filter((b) => b.amount >= 1);
@@ -722,12 +727,14 @@ const tradeOnly = (bills) => bills.filter((b) => !b.kind || b.kind === 'trade');
 function ageing(bills) {
   return Object.fromEntries(AGE_BUCKETS.map(([label, lo, hi]) => [label, inr(bills.filter((b) => b.late >= lo && b.late <= hi).reduce((s, b) => s + b.amount, 0))]));
 }
+/** How long a bill has been owed: days past its due date, or its age where no credit period was agreed (usualPay.js). */
+const owedFor = (b) => num(b.late) + num(b.usual);
 function byParty(bills) {
   const m = new Map();
   for (const b of bills) {
     const k = norm(b.party);
-    const g = m.get(k) || { party: b.party, total: 0, overdue: 0, oldest: 0, bills: 0 };
-    g.total += b.amount; g.bills++;
+    const g = m.get(k) || { party: b.party, total: 0, overdue: 0, oldest: 0, age: 0, bills: 0 };
+    g.age = Math.max(g.age, owedFor(b)); g.total += b.amount; g.bills++;
     if (b.late > 0) g.overdue += b.amount;
     if (b.late > g.oldest) g.oldest = b.late;
     m.set(k, g);
@@ -746,12 +753,13 @@ function dailyBilled90(ctx) {
   return b > 0 ? b / 90 : dailySales90(ctx);
 }
 
-/** Open customer bills Tally holds no credit period for: due the day they were made. null when there are none. */
+/** Open customer bills Tally holds no credit period for. usual: how many of them are judged by when customers usually pay (usualPay.js). null when there are none. */
 function noCreditPeriod(ctx, match) {
   const day = (d) => { const t = A.parseDate(d); return t ? t.getTime() : null; };
   const all = (ctx.bills || []).filter((b) => b.direction === 'receivable' && !b.advance && Math.abs(num(b.closing_balance)) >= 1 && (!match || match(b.party_name)));
-  const none = all.filter((b) => !b.due_date || (day(b.bill_date) !== null && day(b.bill_date) === day(b.due_date)));
-  return none.length ? { count: none.length, of: all.length, amount: none.reduce((t, b) => t + Math.abs(num(b.closing_balance)), 0) } : null;
+  const none = all.filter((b) => b.usual_days != null || !b.due_date || (day(b.bill_date) !== null && day(b.bill_date) === day(b.due_date)));
+  return none.length ? { count: none.length, of: all.length, amount: none.reduce((t, b) => t + Math.abs(num(b.closing_balance)), 0),
+    usual: none.filter((b) => b.usual_days != null).length, typical_days: ctx.usualPay && ctx.usualPay.typical != null ? Math.round(ctx.usualPay.typical) : null } : null;
 }
 
 function moneyOwed(ctx, args) {
@@ -778,7 +786,13 @@ function moneyOwed(ctx, args) {
   };
   if (dir === 'receivable' && isTallyBook(ctx)) {
     const n = noCreditPeriod(ctx, a.party ? matcher(a.party) : null);
-    if (n) out.how_late_is_counted = `${n.count} of ${n.of} open bills (${inr(n.amount)}) have no credit period in Tally, so they count as late from the bill date. With a credit period set on the customer in Tally, only bills past it would be late.`;
+    const U = require('./usualPay');
+    if (n && n.usual) {
+      out.how_late_is_counted = `${n.count} of ${n.of} open bills (${inr(n.amount)}) have no credit period in Tally, so each is late once it is older than that customer usually takes to pay, from their payments in the last six months (never more than ${U.CAP} days). A customer with too few payments to judge gets the usual time over all customers${n.typical_days != null ? ', ' + n.typical_days + ' days' : ''}. A credit period set in Tally is used instead where there is one.`;
+      const f = a.party ? matcher(a.party) : null, owes = new Map(parties.map((g) => [norm(g.party), g.total]));
+      const slow = U.slowing(ctx).filter((p) => owes.get(norm(p.name)) > 0 && (!f || f(p.name))).slice(0, 5);
+      if (slow.length) out.taking_longer_to_pay = slow.map((p) => ({ customer: p.name, used_to_take: p.was + ' days', last_60_days: p.now + ' days', owes: inr(owes.get(norm(p.name))) }));
+    } else if (n) out.how_late_is_counted = `${n.count} of ${n.of} open bills (${inr(n.amount)}) have no credit period in Tally, so they count as late from the bill date. With a credit period set on the customer in Tally, only bills past it would be late.`;
   }
   if (nonTrade.length) {
     const L = require('./cashFlowModel').NON_TRADE_LABEL, by = new Map();
@@ -793,8 +807,8 @@ function moneyOwed(ctx, args) {
     out.due_next_7_days = { total: inr(week.reduce((s, b) => s + b.amount, 0)), count: week.length,
       list: week.slice(0, 15).map((b) => ({ [dir === 'payable' ? 'vendor' : 'customer']: b.party, number: b.ref, due: dayStr(b.due, true), amount: inr(b.amount) })) };
   }
-  const veryOld = parties.filter((g) => g.oldest > 365);
-  if (veryOld.length) out.over_a_year_old = { amount: inr(bills.filter((b) => b.late > 365).reduce((s, b) => s + b.amount, 0)), names: veryOld.slice(0, 6).map((g) => g.party + ' (' + g.oldest + ' days)'), note: `Bills this old are usually disputed, short-paid or already settled but not knocked off in ${SRC(ctx)}. Worth a review: chase, settle, or write off.` };
+  const veryOld = parties.filter((g) => g.age > 365);
+  if (veryOld.length) out.over_a_year_old = { amount: inr(bills.filter((b) => owedFor(b) > 365).reduce((s, b) => s + b.amount, 0)), names: veryOld.slice(0, 6).map((g) => g.party + ' (' + g.age + ' days)'), note: `Bills this old are usually disputed, short-paid or already settled but not knocked off in ${SRC(ctx)}. Worth a review: chase, settle, or write off.` };
   // Zoho Books / Odoo call what customers owe invoices, not bills (31 Oct: "across 30 bills"). Tally unchanged.
   if (dir === 'receivable' && !isTallyBook(ctx)) {
     out.source = sourceLine(ctx) + ' Invoice by invoice, as of the last sync.';
@@ -902,6 +916,8 @@ function partyProfile(ctx, args) {
       last_payment: lastIn ? { date: dayStr(lastIn.dt, true), amount: inr(lastIn.amount) } : null,
       days_to_pay: cust && cust.dso_days != null ? Math.round(cust.dso_days) + ' days (last 90 days)' : null
     };
+    const hab = require('./usualPay').forParty(ctx, res.match);
+    if (hab) out.owes_you.usually_pays_in = hab.days + ' days from the bill (last six months)' + (hab.now != null && Math.abs(hab.now - hab.was) >= 5 ? `; ${hab.now} days lately, ${hab.was} before that` : '');
     if (!tallyBook) {
       // Zoho Books / Odoo: invoices, not bills, and which invoice each recent payment cleared. Tally unchanged.
       const o = out.owes_you;
@@ -1354,11 +1370,11 @@ function insights(ctx) {
       title: `${inr(slipping)} went past due in the last 30 days.`, detail: 'Nothing is badly late yet. A reminder now keeps it that way.',
       action: null, ask: 'Who owes me the most, and how late are they?' });
   }
-  const veryOld = recvParties.filter((g) => g.oldest > 365);
-  const veryOldAmt = recvBills.filter((b) => b.late > 365).reduce((s, b) => s + b.amount, 0);
+  const veryOld = recvParties.filter((g) => g.age > 365);
+  const veryOldAmt = recvBills.filter((b) => owedFor(b) > 365).reduce((s, b) => s + b.amount, 0);
   if (veryOldAmt >= M / 2) push({ key: 'old_debts', kind: 'old_debts', severity: 'low', impact: veryOldAmt,
     title: `${inr(veryOldAmt)} has been unpaid for over a year.`,
-    detail: veryOld.slice(0, 4).map((g) => `${niceName(g.party)} (${g.oldest} days)`).join(', ') + `. ${cloud ? 'Invoices' : 'Bills'} this old are usually disputed, short-paid, or paid but never knocked off in ` + SRC(ctx) + '.',
+    detail: veryOld.slice(0, 4).map((g) => `${niceName(g.party)} (${g.age} days)`).join(', ') + `. ${cloud ? 'Invoices' : 'Bills'} this old are usually disputed, short-paid, or paid but never knocked off in ` + SRC(ctx) + '.',
     action: 'Decide for each with your CA: chase, settle the difference, or write it off.', ask: `Which ${doc}s are more than a year old?` });
 
   // Customers more than a month late, ranked by money x how late (₹2.67 L at 212 days outranks ₹53 L at 11 days).
@@ -1376,7 +1392,7 @@ function insights(ctx) {
         title: cloud && owedAll.get(norm(g.party)) > g.late30 + 0.5
           ? `${name} owes ${inr(owedAll.get(norm(g.party)))} in all; ${inr(g.late30)} of it is more than a month late. Oldest is ${billTxt}, ${o.late} days.`
           : `${name} owes ${inr(g.late30)} that's more than a month late; oldest is ${billTxt}, ${o.late} days.`,
-        detail: (g.slipping > 0 ? `Plus ${inr(g.slipping)} that went past due recently. ` : '') + (() => { const c = (an.customers || []).find((x) => norm(x.party) === norm(g.party)); return c && c.dso_days != null ? (isTallyBook(ctx) ? `They usually take about ${Math.round(c.dso_days)} days to pay.` : `What they owe is about ${Math.round(c.dso_days)} days of what they buy from you.`) : ''; })(),   // DSO, not how fast they pay a bill (the Cash forecast's "usually pays in")
+        detail: (g.slipping > 0 ? `Plus ${inr(g.slipping)} that went past due recently. ` : '') + (() => { const h = require('./usualPay').forParty(ctx, g.party); if (h) return `They usually take about ${h.days} days to pay.`; const c = (an.customers || []).find((x) => norm(x.party) === norm(g.party)); return c && c.dso_days != null ? (isTallyBook(ctx) ? `They usually take about ${Math.round(c.dso_days)} days to pay.` : `What they owe is about ${Math.round(c.dso_days)} days of what they buy from you.`) : ''; })(),   // DSO, not how fast they pay a bill (the Cash forecast's "usually pays in")
         action: `Call ${name} about ${o.ref ? doc + ' ' + o.ref : 'the oldest ' + doc}.`, ask: `Tell me about ${g.party}` });
     }
   }

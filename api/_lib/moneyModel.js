@@ -144,6 +144,7 @@ function position(rows, today, { withRows = true } = {}) {
         by[s].rows = g.by[s].rows.map((r) => {
           const o = { party: r.party, ref: r.ref || null, amount: r.amount, due: r.due || null, days: r.days };
           if (r.kind && r.kind !== 'trade') o.kind = r.kind;
+          if (r.usual != null) o.usual = r.usual;
           if (r.id != null) o.id = r.id;   // manual rows: lets the app act on the entry
           return o;
         });
@@ -262,6 +263,7 @@ async function loadTally(accountId, dir) {
         .map((b) => {
           const o = { party: b.party_name || 'Unknown', amount: Math.abs(num(b.closing_balance)), due: b.due_date || null, ref: b.bill_ref || null, src: 'tally' };
           if (dir === 'pay') o.kind = creditorKindOf(ctx, o.party);
+          if (b.usual_days != null) o.usual = b.usual_days;   // `due` is when they usually pay, not an agreed date
           return o;
         })
         .filter((r) => r.amount > 0),
