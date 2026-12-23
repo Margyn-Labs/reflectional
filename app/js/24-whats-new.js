@@ -21,7 +21,9 @@ const MG_RELEASES = [
       { t:'Late means later than usual, customer by customer', what:'Many bills in Tally have no credit period, and Margyn used to count them as late from the day they were made. Now each one is late only after the time that customer usually takes to pay you, worked out from their last six months and updated as they pay. Your late total will look lower: the rest is money still arriving at its normal time.',
         how:'Open <b>Receivables</b> and click a customer to see their usual time. If you set a credit period in Tally, Margyn uses that instead. Nothing to do if you use Zoho Books or Odoo.' },
       { t:'See who has started paying slower', what:'Margyn compares each customer’s last 60 days with the four months before.',
-        how:'Ask <b>“who is taking longer to pay me?”</b>' }
+        how:'Ask <b>“who is taking longer to pay me?”</b>' },
+      { t:'Balances right even while Tally is being updated', what:'An entry made in Tally just as Margyn was reading it could leave that customer, supplier or bank balance off until the next update. Margyn now matches each balance to the entries, account by account, and waits to show a total it can’t match.',
+        how:'Nothing to do.' }
     ]
   },
   {
