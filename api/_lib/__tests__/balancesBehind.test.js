@@ -1,6 +1,6 @@
 /** Run: node api/_lib/__tests__/balancesBehind.test.js
  *  Each sync reads Tally's balances, then its entries. An entry typed in between reaches Margyn before the balances that
- *  include it (23 Dec 2026: a customer read ₹79,650 low until the next sync). Every case here is read twice: with the
+ *  include it (23 Dec 2026: a customer read ₹64,200 low until the next sync). Every case here is read twice: with the
  *  balances behind, and with the same books once Tally's balances have caught up. Both must give the same figures.
  *  All names and amounts are made up. */
 require('./fixedClock').use('2026-10-07T08:00:00Z');
@@ -52,9 +52,9 @@ function same(name, late, old) {
 part('An entry newer than the balances', () => {
   const T = '2026-10-08', D = '2026-10-07';
   base();
-  const c = same('invoice dated tomorrow', [v('Sales', T, 'Asha', 'Sales', 79650)]);
+  const c = same('invoice dated tomorrow', [v('Sales', T, 'Asha', 'Sales', 64200)]);
   check('the customer owes what they owed: ₹2,20,000', c.ledgers.find((l) => l.name === 'Asha').closing_balance === -220000, c.ledgers.find((l) => l.name === 'Asha'));
-  same('invoice dated today', [v('Sales', D, 'Asha', 'Sales', 79650)]);
+  same('invoice dated today', [v('Sales', D, 'Asha', 'Sales', 64200)]);
   const back = same('invoice typed today, dated last month', [v('Sales', '2026-09-12', 'Bina', 'Sales', 33000)]);
   check('a new entry is never taken for one deleted in Tally', !((back.analytics.quality || {}).set_aside_deleted || []).length, (back.analytics.quality || {}).set_aside_deleted);
   same('receipt into the bank', [v('Receipt', D, 'Asha', 'Bank', 50000)]);
@@ -67,8 +67,8 @@ part('An entry newer than the balances', () => {
 
 part('Later entries already in the balances, and a new one that isn\'t', () => {
   const o = base().concat([v('Sales', '2026-10-08', 'Asha', 'Sales', 517440), v('Payment', '2026-11-05', 'Rent', 'Bank', 20000), v('Payment', '2026-12-05', 'Rent', 'Bank', 20000)]);
-  same('the reported case: one of two invoices dated tomorrow is missing from the balance', [v('Sales', '2026-10-08', 'Asha', 'Sales', 79650)], o);
-  same('a full read stores every entry again after the balances', [v('Sales', '2026-10-08', 'Asha', 'Sales', 79650), v('Receipt', '2026-10-07', 'Bina', 'Bank', 9000)], o.map((q) => Object.assign({}, q, { synced_at: AFTER })));
+  same('the reported case: one of two invoices dated tomorrow is missing from the balance', [v('Sales', '2026-10-08', 'Asha', 'Sales', 64200)], o);
+  same('a full read stores every entry again after the balances', [v('Sales', '2026-10-08', 'Asha', 'Sales', 64200), v('Receipt', '2026-10-07', 'Bina', 'Bank', 9000)], o.map((q) => Object.assign({}, q, { synced_at: AFTER })));
   const c = read(book(o, o));
   check('in step: later entries come off and nothing is brought up', !c.balancesBehind && c.ledgers.find((l) => l.name === 'Bank').closing_balance === -(900000 + 6 * 160000), [c.balancesBehind, c.ledgers[0]]);
 });
@@ -98,7 +98,7 @@ part('A deleted entry and new ones on the same bank account', () => {
 });
 
 part('What can\'t be settled is held, not guessed', () => {
-  const o = base(), n = Object.assign(v('Sales', '2026-10-07', 'Asha', 'Sales', 79650), { synced_at: AFTER }), odd = v('Sales', '2026-10-06', 'Asha', 'Rent', 12345);
+  const o = base(), n = Object.assign(v('Sales', '2026-10-07', 'Asha', 'Sales', 64200), { synced_at: AFTER }), odd = v('Sales', '2026-10-06', 'Asha', 'Rent', 12345);
   const c = read(book(o.concat([odd]), o.concat([n]))), h = FC.check(c);
   check('a balance out by something no entry explains: what customers owe waits', h.held.includes('receivables') && c.balancesBehind.unsettled.includes('Asha'), [h.held, c.balancesBehind]);
   check('and cash, which agrees, doesn\'t', !h.held.includes('cash'), h.held);

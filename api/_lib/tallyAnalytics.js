@@ -689,7 +689,7 @@ function addUpTo(amounts, target) {
  *
  * Each sync reads Tally's balances first and its entries a moment later, so an entry typed in between reaches Margyn
  * before the balances that include it, until the next sync. An invoice dated tomorrow was then taken off a balance that
- * never held it, and a customer read ₹79,650 low. One dated today left the balance behind the entries, and could be
+ * never held it, and a customer read ₹64,200 low. One dated today left the balance behind the entries, and could be
  * mistaken for an entry deleted in Tally.
  *
  * Account by account: where opening + entries differs from Tally's balance by exactly entries stored since the balances
