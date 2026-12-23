@@ -385,6 +385,16 @@ function deletedInTally(led, rows, sg) {
   for (const [k, delta] of led) { const g = delta - sg * (mv.get(k) || 0); if (Math.abs(g) > 1) gap.set(k, g); }
   if (!gap.size || gap.size > 60) return [];
   const removed = [], gone = new Set(), touched = new Set();
+  const dayOf = (i) => String(rows[i][0].date || '').replace(/-/g, '').slice(0, 8);
+  const sig = (i) => dayOf(i) + '|' + (rows[i][0].voucher_type || '') + '|' + [...lines[i]].map(([k, a]) => k + ':' + Math.round(a)).sort().join('|');
+  let twins = null;
+  const isTwin = (i) => { if (!twins) { twins = new Map(); lines.forEach((m, j) => twins.set(sig(j), (twins.get(sig(j)) || 0) + 1)); } return twins.get(sig(i)) > 1; };
+  const likelier = (i, j) => {
+    const a = String(rows[i][0].synced_at || ''), b = String(rows[j][0].synced_at || '');
+    if (a !== b && a && b) return a < b;
+    if (isTwin(i) !== isTwin(j)) return isTwin(i);
+    return dayOf(i) > dayOf(j);
+  };
   for (let round = 0; round < 12; round++) {
     let pick = -1;
     for (const [k, g] of gap) {
@@ -399,7 +409,10 @@ function deletedInTally(led, rows, sg) {
           const gj = gap.get(j) || 0;
           if (j !== k && !(Math.sign(gj) === Math.sign(-sg * a) && Math.abs(gj) >= Math.abs(a) - 1)) { fits = false; break; }
         }
-        if (fits && legs >= 2 && (pick < 0 || String(rows[i][0].synced_at || rows[i][0].date) < String(rows[pick][0].synced_at || rows[pick][0].date))) pick = i;
+        // Several entries can fit (the same round amount paid on many dates). The one Tally has stopped sending is the
+        // one read longest ago; read together, one entered twice on a day comes first, then the most recent (what
+        // gets corrected), so an old payment isn't dropped from the history in place of a new one.
+        if (fits && legs >= 2 && (pick < 0 || likelier(i, pick))) pick = i;
       }
       if (pick >= 0) break;
     }
@@ -690,6 +703,51 @@ function bridgeLine(b, monthLabel) {
   return head + ': ' + parts.map(([k, v]) => `${k} ${v >= 0 ? '+' : '−'}${amt(v)}`).join(', ') + '.';
 }
 
+/**
+ * The GST in one entry: { out, in } = GST charged on sales and GST paid on purchases and costs.
+ * Only entries that buy, sell or spend something carry GST. The month-end entry that sets input against output,
+ * and the payment to the government, move the same tax ledgers but are not new GST: counted, they made a closed
+ * month read near zero or as a refund (23 Dec 2026). Ledger names decide the side ("Input CGST", "PUR SGST @ 9%",
+ * "SALE IGST @ 5%"); a plain "CGST" ledger goes by the kind of entry. TDS, TCS, income tax and the like are not GST.
+ * lines: [{ ledger, amount (debit negative), bucket }]; kind: sales | credit_note | purchase | debit_note | anything else.
+ */
+const NOT_GST = /\b(tds|tcs|income\s*tax|advance\s*tax|professional\s*tax|p\s*tax|provident|p\.?f\.?|esic?|e\.s\.i\.?c?)\b/i;
+const GST_IN = /\b(input|itc|inward)\b/i, GST_OUT = /\b(output|outward)\b/i, GST_BUY = /\b(pur|purch\w*)\b/i, GST_SELL = /\bsales?\b/i;
+const tradeKind = (t) => (isCreditNote(t) ? 'credit_note' : isDebitNote(t) ? 'debit_note' : isSalesType(t) ? 'sales' : isPurchaseType(t) ? 'purchase' : null);
+const TRADE_KIND = { sales: 'out', credit_note: 'out', purchase: 'in', debit_note: 'in' };
+function gstOf(lines, kind) {
+  const none = { out: 0, in: 0 };
+  const tax = (lines || []).filter((l) => l && l.bucket === 'tax' && !NOT_GST.test(l.ledger || ''));
+  if (!tax.length) return none;
+  const trade = TRADE_KIND[kind];
+  const side = (l) => {
+    if (GST_IN.test(l.ledger)) return 'in';
+    if (GST_OUT.test(l.ledger)) return 'out';
+    if (trade) return trade;
+    if (GST_BUY.test(l.ledger)) return 'in';
+    if (GST_SELL.test(l.ledger)) return 'out';
+    return num(l.amount) >= 0 ? 'out' : 'in';
+  };
+  const got = { out: 0, in: 0 };
+  const moved = { out: 0, in: 0 };
+  for (const l of tax) {
+    const a = num(l.amount), s = side(l);
+    if (s === 'out') got.out += a; else got.in += -a;
+    moved[s] += Math.abs(a);
+  }
+  if (trade) return got;
+  // A journal or payment: GST is at most 40% of the value it is charged on. More than that, and the entry is moving
+  // the tax itself. Bank and cash lines are how it was paid, not what was bought.
+  const rest = (lines || []).filter((l) => l && l.bucket !== 'tax' && !['bank', 'cash', 'bank_od'].includes(l.bucket));
+  const base = rest.reduce((t, l) => t + Math.abs(num(l.amount)), 0);
+  const cashSide = (lines || []).some((l) => l && ['bank', 'cash', 'bank_od'].includes(l.bucket));
+  const real = base > 0 && Math.max(moved.out, moved.in) <= 0.45 * base;
+  if (real) return cashSide ? { out: Math.max(0, got.out), in: Math.max(0, got.in) } : got;
+  // Input credit given up: taken off the input ledger straight into a cost, nothing on the output side.
+  if (!cashSide && !moved.out && got.in < 0 && rest.length && rest.every((l) => l.bucket === 'opex' || l.bucket === 'direct_expense' || l.bucket === 'purchases')) return got;
+  return none;
+}
+
 function computeAnalytics(input) {
   const hint = input.balance_convention === 'same' || input.balance_convention === 'opposite' ? input.balance_convention : null;
   const today = asOfToday(input.ledgers, input.vouchers, input.now, hint, { priorLedgers: input.priorLedgers });
@@ -779,6 +837,7 @@ function computeAnalytics(input) {
     const entries = Array.isArray(v.entries) ? v.entries : [];
     const partyName = v.party_name || (entries.find((e) => e.is_party) || {}).ledger || null;
     let voucherSales = 0, voucherReturns = 0, voucherTax = 0;
+    const gstLinesOf = [];
 
     const imp = impliedEntry(v, entries);
     if (imp) impliedVouchers++;
@@ -797,6 +856,7 @@ function computeAnalytics(input) {
       // A customer or vendor is never a P&L line, whatever its group name suggests.
       if (e.is_party && PL_BUCKETS.includes(bucket)) bucket = 'balance_sheet';
       const lname = String(e.ledger || '');
+      gstLinesOf.push({ ledger: lname, amount: a, bucket });
       switch (bucket) {
         case 'sales':
           if (a >= 0) { m.sales += a; voucherSales += a; if (in90) win.sales += a; }
@@ -810,10 +870,6 @@ function computeAnalytics(input) {
         case 'tax':
           if (/\b(tds|tcs)\b/i.test(lname)) m.tds_tcs += a;
           else voucherTax += a;
-          if (/\b(tds|tcs)\b/i.test(lname)) { /* counted above */ }
-          else if (/input/i.test(lname)) m.tax_in += -a;
-          else if (/output/i.test(lname)) m.tax_out += a;
-          else if (a >= 0) m.tax_out += a; else m.tax_in += -a;
           break;
         default: break;
       }
@@ -822,6 +878,9 @@ function computeAnalytics(input) {
         if (/freight|carriage|cartage|transport|logistic|courier|delivery/i.test(lname) && (bucket === 'direct_expense' || bucket === 'opex' || bucket === 'purchases')) m.freight += -a;
       }
     }
+
+    const g = gstOf(gstLinesOf, tradeKind(v.voucher_type));
+    m.tax_out += g.out; m.tax_in += g.in;
 
     if (isSalesType(v.voucher_type) || isCreditNote(v.voucher_type)) {
       if (inFy || in90) {
@@ -1756,7 +1815,7 @@ function assemblyCosts(vouchers) {
 
 module.exports = {
   bridgeLine,
-  computeAnalytics, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
+  computeAnalytics, gstOf, NOT_GST, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
   // shared with booksEngine.js so a question answered in chat counts exactly the way the Margin page does
   partyRolesFromVouchers, impliedEntry, assemblyCosts, parseDate, monthKey, normParty,
   isNonAccounting, isCreditNote, isDebitNote, isSalesType, isPurchaseType, IMPLIED_SALES, IMPLIED_PURCHASES

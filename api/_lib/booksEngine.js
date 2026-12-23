@@ -188,6 +188,8 @@ function prepare(book, opts) {
   // The books handed to computeAnalytics are already as of today, so ledgers renamed in Tally are already moved
   // (tallyAnalytics.renamedInTally) and it would find none: keep the list asOfToday made, for the data check.
   if (asOf.renamed && asOf.renamed.length && analytics.quality && !(analytics.quality.renamed_in_tally || []).length) analytics.quality.renamed_in_tally = asOf.renamed;
+  // The same for entries Tally's balances prove were deleted: they are already out, so say which.
+  if (asOf.set_aside && asOf.set_aside.length && analytics.quality && !(analytics.quality.set_aside_deleted || []).length) analytics.quality.set_aside_deleted = asOf.set_aside;
   const classes = A.classifyLedgers(ledgers, book.overrides || {}, A.partyRolesFromVouchers(all));
   classes.set(nameKey(A.IMPLIED_SALES), { bucket: 'sales' });
   classes.set(nameKey(A.IMPLIED_PURCHASES), { bucket: 'purchases' });
@@ -232,10 +234,11 @@ function prepare(book, opts) {
         case 'opex': r.opex += -a; break;
         case 'direct_income': r.direct_income += a; break;
         case 'other_income': r.other_income += a; break;
-        case 'tax': if (/\b(tds|tcs)\b/i.test(e.ledger)) break; if (/input/i.test(e.ledger)) r.tax_in += -a; else if (/output/i.test(e.ledger)) r.tax_out += a; else if (a >= 0) r.tax_out += a; else r.tax_in += -a; break;
         default: break;
       }
     }
+    const gst = A.gstOf(r.lines, kind);
+    r.tax_out = gst.out; r.tax_in = gst.in;
     rows.push(r);
   }
   rows.sort((a, b) => a.dt - b.dt);
