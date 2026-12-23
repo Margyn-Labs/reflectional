@@ -10,7 +10,7 @@
  * Fails open: if the cron_runs table isn't there yet (SQL not run), every call runs, exactly as before.
  * CommonJS, zero-npm.
  */
-const { insertRows } = require('./supabaseRest');
+const { insertRows, restRequest } = require('./supabaseRest');
 
 function istDay(now) {
   const d = new Date((now ? new Date(now).getTime() : Date.now()) + 5.5 * 3600000);
@@ -27,4 +27,9 @@ async function claim(job, now) {
   }
 }
 
-module.exports = { claim, istDay };
+/** Gives back a claim whose job did nothing, so a later try today may do it. Never throws. */
+async function release(job, now) {
+  try { await restRequest(`cron_runs?job=eq.${encodeURIComponent(job)}&day=eq.${istDay(now)}`, { method: 'DELETE' }); } catch (e) { /* stays claimed until tomorrow */ }
+}
+
+module.exports = { claim, release, istDay };

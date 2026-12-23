@@ -69,6 +69,7 @@ global.fetch = async (url, opts = {}) => {
       && (!cat || r.created_at === cat) && (!notEmpty || r.text !== '')) { Object.assign(r, body); hit.push(Object.assign({}, r)); }
     return ok(hit);
   }
+  if (method === 'DELETE' && table === 'cron_runs') { DB.cron_runs = (DB.cron_runs || []).filter((r) => !(r.job === eq('job') && r.day === eq('day'))); return ok([]); }
   return ok([]);
 };
 
@@ -387,6 +388,14 @@ const W = require('../margynWatch');
     let run = await W.runWatchAll('late', { noRefresh: true });
     check('run: a new account gets the hello and nothing else in that run', sent.length === n1 + 1 && run.results[0].hello === true, run);
     check('run: the hello shows in the update log', DB.margyn_signals.some((x) => /:late$/.test(x.key) && JSON.parse(x.detail).outcome === 'sent'), DB.margyn_signals.map((x) => x.key));
+    // 23 Dec 2026, 7:30 am: tried before the books were in, then blocked for the rest of the day.
+    reset(); { DB.tally_installs = []; require('../dataLayer/books').forgetBooks(U); n1 = sent.length;
+      h = await W.helloOwner(U);
+      check('hello: no books yet, nothing sent and the day\'s lock is given back', !h.sent && h.reason === 'no books yet' && sent.length === n1 && !DB.cron_runs.length, { h, runs: DB.cron_runs });
+      DB.tally_installs = keep.inst; require('../dataLayer/books').forgetBooks(U);
+      h = await W.helloOwner(U);
+      check('hello: goes the same day once the books are in, and then holds the lock', h.sent && sent.length === n1 + 1 && DB.cron_runs.length === 1, { h, runs: DB.cron_runs }); }
+
     // 23 Dec 2026, 3 pm: the accounts ahead in the list used the run's time and the new owner was never reached.
     reset(); DB.tally_installs = [Object.assign({}, keep.inst[0], { id: 'old-1', user_id: 'older-account', created_at: ago(60) })]
       .concat(keep.inst.map((x) => Object.assign({}, x, { created_at: ago(1) }))); n1 = sent.length;

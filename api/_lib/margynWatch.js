@@ -975,7 +975,11 @@ async function helloOwner(userId, { now } = {}) {
     const named = prim && prim.name && prim.name !== 'Owner' ? String(prim.name).trim().split(/\s+/)[0] : null;
     // Saving the number and a scheduled run can land together: only one of them sends.
     if (!(await require('./cronOnce').claim('owner-hello-' + userId))) return { sent: false, reason: 'already being sent' };
-    return await welcomeMember(userId, { to, firstName: named || firstNameOf(p), now, owner: true });
+    const r = await welcomeMember(userId, { to, firstName: named || firstNameOf(p), now, owner: true });
+    // Nothing went, so give the day's lock back: on 23 Dec 2026 a 7:30 run with no books yet held it, and the first
+    // message couldn't go once the books came in. Kept when it broke midway ('could not read the books'): it may have gone.
+    if (!r.sent && r.reason !== 'could not read the books') await require('./cronOnce').release('owner-hello-' + userId);
+    return r;
   } catch (e) {
     console.error('[watch] owner hello failed', String(e.message || e).slice(0, 160));
     return { sent: false, reason: 'could not check' };
