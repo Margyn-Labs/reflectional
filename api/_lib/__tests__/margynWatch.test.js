@@ -387,6 +387,13 @@ const W = require('../margynWatch');
     let run = await W.runWatchAll('late', { noRefresh: true });
     check('run: a new account gets the hello and nothing else in that run', sent.length === n1 + 1 && run.results[0].hello === true, run);
     check('run: the hello shows in the update log', DB.margyn_signals.some((x) => /:late$/.test(x.key) && JSON.parse(x.detail).outcome === 'sent'), DB.margyn_signals.map((x) => x.key));
+    // 23 Dec 2026, 3 pm: the accounts ahead in the list used the run's time and the new owner was never reached.
+    reset(); DB.tally_installs = [Object.assign({}, keep.inst[0], { id: 'old-1', user_id: 'older-account', created_at: ago(60) })]
+      .concat(keep.inst.map((x) => Object.assign({}, x, { created_at: ago(1) }))); n1 = sent.length;
+    run = await W.runWatchAll('late', { noRefresh: true, budgetMs: -1 });
+    check('run: out of time for the updates, the new owner last in the list still gets the hello', sent.length === n1 + 1 && sent[sent.length - 1].destination === '919811177777' && run.results.some((x) => x.user === U && x.hello), run);
+    check('...once, and only the older account is logged as out of time', run.results.length === 2 && run.results.filter((x) => /out of time/.test(x.skipped || '')).map((x) => x.user).join() === 'older-account', run);
+
     reset(); DB.tally_installs = keep.inst.map((x) => Object.assign({}, x, { created_at: ago(60) })); n1 = sent.length;
     await W.runWatchAll('late', { noRefresh: true });
     check('run: an account connected long ago is never said hello to', sent.length === n1, sent.slice(n1));
