@@ -25,7 +25,9 @@ const MG_RELEASES = [
       { t:'Pulse Score counts money taken at the counter', what:'If customers mostly pay you on the spot, a usual month of takings now counts as money coming in when we score your bills due. Readings also wait until the full list of who owes what has loaded.',
         how:'Open <b>Pulse Score</b> → <b>Show the math</b>.' },
       { t:'WhatsApp updates you can rely on', what:'A payment entered late is no longer mistaken for a credit note, a customer is only called sorted when they have really paid, and GST stops showing as due once it is paid.',
-        how:'Your updates come at the same times as before.' }
+        how:'Your updates come at the same times as before.' },
+      { t:'Every figure is checked against your books after each sync', what:'Margyn now compares its own figures with your books each time they sync. If one doesn’t agree yet, Margyn says it is still being matched instead of giving it to you as final, and leaves it out of your WhatsApp updates until it does.',
+        how:'Nothing to do. You only see a note when a figure is still being matched.' }
     ]
   },
   {

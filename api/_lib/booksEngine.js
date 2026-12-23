@@ -195,10 +195,12 @@ function prepare(book, opts) {
   const classes = A.classifyLedgers(ledgers, book.overrides || {}, A.partyRolesFromVouchers(all));
   classes.set(nameKey(A.IMPLIED_SALES), { bucket: 'sales' });
   classes.set(nameKey(A.IMPLIED_PURCHASES), { bucket: 'purchases' });
-  const cls = (name) => (classes.get(name) || classes.get(nameKey(name)) || { bucket: 'unknown' }).bucket;
+  const placed = (name) => classes.get(name) || classes.get(nameKey(name)) || { bucket: 'unknown' };
+  const cls = (name) => placed(name).bucket;
   // Each year's entries by that year's own Tally file (tallyAnalytics.priorClassifier).
   const priorCls = A.priorClassifier(book.priorLedgers, book.overrides || {}, A.partyRolesFromVouchers(all));
-  const clsIn = (name, company) => ((company && priorCls(name, company)) || {}).bucket || cls(name);
+  const placedIn = (name, company) => (company && priorCls(name, company)) || placed(name);
+  const clsIn = (name, company) => placedIn(name, company).bucket || cls(name);
   const bills = A.dedupe(calibrateBills(book.bills || [], all, { now }).bills,
     (b) => (b ? (b.direction || '') + '|' + nameKey(b.party_name) + '|' + nameKey(b.bill_ref) : null));
 
@@ -227,7 +229,7 @@ function prepare(book, opts) {
       if (!e || !e.ledger) continue;
       const a = num(e.amount);
       let bucket = clsIn(e.ledger, v.company_name);
-      if (e.is_party && A.PL_BUCKETS.includes(bucket)) bucket = 'balance_sheet';
+      if (e.is_party && A.PL_BUCKETS.includes(bucket) && !A.placedForSure(placedIn(e.ledger, v.company_name).confidence)) bucket = 'balance_sheet';
       r.lines.push({ ledger: e.ledger, bucket, amount: a, party: !!e.is_party });
       switch (bucket) {
         case 'sales': if (a >= 0) r.sales += a; else r.returns += -a; break;
@@ -294,6 +296,10 @@ function prepare(book, opts) {
     catch (e) { /* keep the bills as they were */ }
     try { const t = require('./billTieOut').tieReceivables(ctx); ctx.bills = t.bills; ctx.billTie = t.summary; }
     catch (e) { /* keep Tally's bills */ }
+    if ((book.source || 'tally') === 'tally' && ((analytics.working_capital || {}).suppliers_tracked_billwise !== false)) {
+      try { const t = require('./billTieOut').tieSuppliers(ctx); ctx.bills = t.bills; ctx.supplierTie = t.summary; }
+      catch (e) { /* keep Tally's bills */ }
+    }
   }
   moneyByRow(ctx);
   // What is owed both ways, days to get paid and each customer's row, once, for every answer (billTieOut.tieWorkingCapital).
@@ -539,7 +545,7 @@ function breakdown(ctx, args) {
     const lineMeasure = by === 'ledger' || measure === 'ledger';
     if (lineMeasure) {
       for (const l of r.lines) {
-        if (l.party) continue;
+        if (l.party && !A.PL_BUCKETS.includes(l.bucket)) continue;
         let v = null;
         if (measure === 'ledger') { if (fLedger(l.ledger) && (l.bucket !== 'tax' || /\b(tds|tcs|gst|tax)\b/i.test(a.ledger))) v = -l.amount; }
         else if (fLedger && !fLedger(l.ledger)) continue;

@@ -109,6 +109,8 @@ function guessBucket(name, parent) {
  * ledgers: [{name,parent}], overrides: { ledgerName: bucket }.
  * Returns Map name -> { bucket, confidence: 'confirmed'|'group'|'guessed'|'unknown' }.
  */
+/** Placed by Tally's own group or by the owner, not worked out from the name. */
+const placedForSure = (confidence) => confidence === 'group' || confidence === 'confirmed';
 function classifyLedgers(ledgers, overrides, partyRoles) {
   const out = new Map();
   const ov = {};
@@ -855,9 +857,10 @@ function computeAnalytics(input) {
         const act = ledgerActivity.get(lk) || { n: 0, abs: 0 };
         act.n++; act.abs += Math.abs(a); ledgerActivity.set(lk, act);
       }
-      let { bucket } = cls(e.ledger, v.company_name);
-      // A customer or vendor is never a P&L line, whatever its group name suggests.
-      if (e.is_party && PL_BUCKETS.includes(bucket)) bucket = 'balance_sheet';
+      let { bucket, confidence } = cls(e.ledger, v.company_name);
+      // A customer or vendor is never a P&L line, whatever its group name suggests. An account Tally itself keeps under
+      // income or expenses is one, even as the "party" of a payment (rent paid straight from the bank, 23 Dec 2026).
+      if (e.is_party && PL_BUCKETS.includes(bucket) && !placedForSure(confidence)) bucket = 'balance_sheet';
       const lname = String(e.ledger || '');
       gstLinesOf.push({ ledger: lname, amount: a, bucket });
       switch (bucket) {
@@ -1824,6 +1827,7 @@ function assemblyCosts(vouchers) {
 }
 
 module.exports = {
+  placedForSure,
   bridgeLine,
   computeAnalytics, gstOf, NOT_GST, GST_NAME, TAX_INTEREST, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
   // shared with booksEngine.js so a question answered in chat counts exactly the way the Margin page does

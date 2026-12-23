@@ -120,7 +120,11 @@ function tallyChecks(ctx, { add, part, notes, an, wc, rows, fyFrom }) {
   // Tally's own balance is what the pages show, so entries missing from a bank account make "money in and out" doubtful,
   // not the balance. While a sync is still arriving nobody can say which side is behind, so the balance waits as well.
   const arriving = midSync(ctx.book);
-  const rolled = (key, figure, ls, what, holds) => part(key, figure, () => {
+  // Balances Margyn itself brought forward from the entries (last year's file was the one read) can't check them.
+  const ours = (ctx.asOfGuard && ctx.asOfGuard.decision) === 'rolled_forward';
+  const rolled = (key, figure, all, what, holds) => part(key, figure, () => {
+    const ls = ours ? [] : all.filter((l) => l.closing_balance != null && rolledOn(l) != null);
+    if (all.length && !ls.length) throw new Error('Tally\'s own balances for ' + what + ' are not in this sync');
     const off = ls.map((l) => [l, gap(l)]).filter(([l, g]) => Math.abs(g) > slack(lines.get(k(l.name))));
     add(key, figure, off.reduce((t, [, g]) => t + Math.abs(g), 0), 0, 1, off.length ? `${off.length} of ${ls.length} ${what}: Tally's balance isn't its opening plus the entries held` : `${ls.length} ${what}: opening plus entries is Tally's balance`, arriving ? holds.concat(figure) : holds);
   });

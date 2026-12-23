@@ -159,7 +159,8 @@ function snapshot(ctx, fc, now, prior) {
   const tie = tieVerdict(ctx, parties, now, prior);
   if (tie && !tie.ok) { cash = null; borrowed = null; }
   // Figures that don't agree with the books after the last sync (figureCheck.js): left out, and said so.
-  const held = (FIG.forCtx(ctx) || { held: [] }).held;
+  // "Money in and out" isn't one: an update names entries that did arrive, and they are what they say.
+  const held = (FIG.forCtx(ctx) || { held: [] }).held.filter((x) => x !== 'cash_flow');
   if (held.includes('cash')) cash = null;
   if (held.includes('borrowed')) borrowed = null;
   return {
