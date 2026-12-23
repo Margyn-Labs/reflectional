@@ -66,7 +66,7 @@ part('An entry newer than the balances', () => {
 });
 
 part('Later entries already in the balances, and a new one that isn\'t', () => {
-  const o = base().concat([v('Sales', '2026-10-08', 'Asha', 'Sales', 517440), v('Payment', '2026-11-05', 'Rent', 'Bank', 20000), v('Payment', '2026-12-05', 'Rent', 'Bank', 20000)]);
+  const o = base().concat([v('Sales', '2026-10-08', 'Asha', 'Sales', 480500), v('Payment', '2026-11-05', 'Rent', 'Bank', 20000), v('Payment', '2026-12-05', 'Rent', 'Bank', 20000)]);
   same('the reported case: one of two invoices dated tomorrow is missing from the balance', [v('Sales', '2026-10-08', 'Asha', 'Sales', 64200)], o);
   same('a full read stores every entry again after the balances', [v('Sales', '2026-10-08', 'Asha', 'Sales', 64200), v('Receipt', '2026-10-07', 'Bina', 'Bank', 9000)], o.map((q) => Object.assign({}, q, { synced_at: AFTER })));
   const c = read(book(o, o));
