@@ -481,7 +481,8 @@ function recurringPayments(events, todayMs, exclude) {
   const by = new Map();
   for (const e of events) {
     if (e.amount >= 0 || !e.ledger || e.ms > todayMs) continue;
-    if (!['running_costs', 'transfers_loans', 'other'].includes(e.category)) continue;
+    // GST has its own line in the forecast; TDS and other monthly taxes don't, so they count here.
+    if (!(['running_costs', 'transfers_loans', 'other'].includes(e.category) || (e.category === 'tax' && A.NOT_GST.test(e.ledger)))) continue;
     const k = keyOf(e.ledger);
     if (exclude && exclude.has(k)) continue;
     const mk = monthKey(e.ms);

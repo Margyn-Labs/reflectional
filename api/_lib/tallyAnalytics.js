@@ -1797,10 +1797,12 @@ function countedOnceAll(vouchers) {
 /* Manufacturing Journals: the finished item's line is worth what its components cost (Tally values it that
    way), so cost per unit = that value / quantity made. A line moving one item to itself (a repack between
    godowns) says nothing about cost and is skipped. */
+/** Tally's own type for a manufacturing journal is "Stock Journal"; only its name says it makes something. */
+const isManufacturing = (v) => /manufactur/i.test([v.voucher_type_name, v.voucher_type, v.voucher_base].filter(Boolean).join(' | '));
 function assemblyCosts(vouchers) {
   const out = {};
   for (const v of vouchers || []) {
-    if (!v || v.is_cancelled === true || !/manufactur/i.test(v.voucher_type || '') || !Array.isArray(v.items)) continue;
+    if (!v || v.is_cancelled === true || !isManufacturing(v) || !Array.isArray(v.items)) continue;
     const lines = v.items.filter((it) => it && it.item);
     if (lines.length < 2) continue;
     const val = (it) => (it.abs_amount != null ? num(it.abs_amount) : Math.abs(num(it.amount)));

@@ -2,6 +2,8 @@
  *  Tally parity for Zoho Books. One business, kept once in Zoho Books and once in Tally. The Zoho rows go
  *  through the real sync mappers (sync.js), then every books tool (the same tools the app chat, voice and
  *  WhatsApp use) runs on both books. The Zoho answers must match Zoho's own P&L, and match the Tally answers. */
+// The books below are dated up to 28 Oct 2026, so the test is read on 29 Oct 2026, whatever today is.
+require('./fixedClock').use('2026-10-29T06:00:00Z');
 process.env.SUPABASE_URL = 'https://test.supabase.co';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'service';
 process.env.SUPABASE_ANON_KEY = 'anon';

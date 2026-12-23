@@ -1037,6 +1037,14 @@ function products(ctx, args) {
     source: sourceLine(ctx), period: per.label, sorted_by: sort,
     items_sold: stats.length, total_item_sales: inr(total),
     overall_item_margin: mv ? inr(mk) + ' (' + pctStr(pctOf(mk, mv)) + ') on ' + inr(mv) + ' of sales with a known cost' : null,
+    // Goods bought against goods sold only. The business's own gross margin also carries freight and items without a cost.
+    whole_business_gross_margin: (() => {
+      const y = resolvePeriod('this_fy', ctx.now), p = (ctx.analytics || {}).period;
+      const g = p && (p.gross_margin_pct_after_stock != null ? p.gross_margin_pct_after_stock : p.gross_margin_pct_pre_stock);
+      if (g == null || per.label !== y.label || !isTallyBook(ctx)) return undefined;
+      const rest = total - mv;
+      return pctStr(g) + ' this year, with freight and other direct costs' + (rest >= 1 ? ` and the ${inr(rest)} of items with no known cost` : '') + ' counted. Quote this one for how the business earns; the item margin only compares items.';
+    })(),
     items: list.slice(0, top).map(fmt),
     items_with_cost: stats.filter((s) => s.margin != null).length,
     left_out_as_small: /margin_pct$/.test(sort) && stats.some((s) => s.marginPct != null && !big(s))
@@ -1175,7 +1183,7 @@ function cashAndDebt(ctx) {
     const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));
     out.gst_estimate = { month: monthLabel(lastGst.month), output_tax: inr(lastGst.output_tax), input_tax: inr(lastGst.input_tax), net_payable: inr(lastGst.net_payable_estimate), usual_due_date: dayStr(due, true), note: `Estimate from the tax ledgers in ${SRC(ctx)}, not the GST portal. Your CA files the actual return.` };
   }
-  if (isTallyBook(ctx) && noGstOnSales(ctx)) {
+  if (isTallyBook(ctx) && noGstOnSales(ctx) && (an.gst_estimate || []).some((g) => Math.abs(num(g.input_tax)) >= 1)) {
     const paid = (an.gst_estimate || []).filter((g) => g.month >= isoDay(fy.from).slice(0, 7)).reduce((s, g) => s + num(g.input_tax), 0);
     delete out.gst_estimate;
     out.gst = `No GST is charged on sales in Tally this year (${compositionSales(ctx) ? 'they are booked as composition sales' : 'nothing is booked to an output tax ledger'}), so Margyn can't estimate GST payable; don't read this as ₹0 due or as a refund.` + (paid >= 1 ? ` GST on purchases booked to tax ledgers this year: ${inr(paid)}.` : '') + ' Your CA has the figure for the return.';
