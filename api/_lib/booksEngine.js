@@ -1198,7 +1198,7 @@ function cashAndDebt(ctx) {
   // The same figures as numbers, for Margyn Watch's day-on-day comparisons. Not enumerable, so tool answers are unchanged.
   Object.defineProperty(out, 'raw', { enumerable: false, value: {
     cash: an.cash ? num(an.cash.total) : cashL.reduce((s, c) => s + c.balance, 0),
-    borrowed: loans.reduce((s, x) => s + Math.max(0, x.owed), 0), interest_this_fy: interestTotal } });
+    borrowed: loans.reduce((s, x) => s + Math.max(0, x.owed), 0), lent: loans.reduce((s, x) => s + Math.max(0, -x.owed), 0), interest_this_fy: interestTotal } });
   if (lastGst) {
     const [y, m] = lastGst.month.split('-').map(Number);
     const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));

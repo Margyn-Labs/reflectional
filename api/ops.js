@@ -572,6 +572,20 @@ function updatesSetup(profile) {
   return w.mode === 'preview' ? 'Preview only: updates go to the test phone' : w.changed_at ? 'Updates switched off' : 'Number added; updates not switched on yet';
 }
 
+async function buildFigures() {
+  const [t, z, o] = await Promise.all([
+    selectRows('tally_installs', 'select=user_id&status=eq.active&limit=500').catch(() => []),
+    selectRows('zoho_organizations', 'select=user_id&status=eq.active&limit=500').catch(() => []),
+    selectRows('connector_credentials', 'select=user_id&connector_type=eq.odoo&disconnected_at=is.null&limit=500').catch(() => [])
+  ]);
+  const ids = [...new Set([].concat(t, z, o).map((r) => r.user_id).filter(Boolean))];
+  const FC = require('./_lib/figureCheck');
+  const [rows, profiles, emails] = await Promise.all([FC.forOps(ids),
+    ids.length ? selectRows('profiles', `select=id,company_name&id=in.(${ids.join(',')})`).catch(() => []) : [], loadUserEmails(ids)]);
+  const name = Object.fromEntries(profiles.map((p) => [p.id, p.company_name]));
+  return { accounts: rows.map((r) => Object.assign({ label: name[r.user_id] || emails[r.user_id] || r.user_id }, r)), not_provable: FC.NOT_PROVABLE };
+}
+
 async function buildWatchLog(day) {
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? day : new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
   const rows = await selectRows('margyn_signals', `select=user_id,detail&kind=eq.watch_run&key=like.${encodeURIComponent('run:' + d + ':*')}&limit=5000`).catch(() => []);
@@ -845,6 +859,13 @@ module.exports = async (req, res) => {
     if (action === 'watch-log' && req.method === 'GET') {
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json(await buildWatchLog(req.query.day));
+      return;
+    }
+
+    if (action === 'figures' && req.method === 'GET') {
+      // Margyn's figures against each account's own books after its last sync (figureCheck.js).
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(await buildFigures());
       return;
     }
 

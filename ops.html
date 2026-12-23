@@ -212,7 +212,7 @@ function renderList(){
   const banner = metricsConfigured === false
     ? '<div class="banner">Verified coverage is off: set <span class="mono">OPS_METRICS_JWT</span> in Vercel and run the ops-metrics cron once.</div>'
     : '';
-  $('#main').innerHTML = banner + watchLogHtml() + understandingHtml() +
+  $('#main').innerHTML = banner + figuresHtml() + watchLogHtml() + understandingHtml() +
     '<table><thead><tr>'
     + '<th data-k="status">Status</th><th data-k="label">Partner</th><th data-k="active">Active</th>'
     + '<th>Connectors</th><th data-k="mismatch">Mism.</th><th data-k="wa">WA 7d</th><th data-k="verified">Verified</th>'
@@ -271,6 +271,30 @@ function understandingHtml(){
   return '<div class="wlog">' + head + stats + evHtml + dis + '<h2 style="margin-top:14px">Asked for, can’t do yet</h2>' + cant + '</div>';
 }
 
+// Margyn's figures against each account's books, after every sync. Shown here only: the customer sees at most
+// "still being matched", never the difference.
+let figures = null;
+async function loadFigures(){
+  try { figures = await api('?action=figures'); } catch(e){ if(e.gate) throw e; figures = { error: true }; }
+}
+function figuresHtml(){
+  if(!figures) return '';
+  const head = '<h2>Do the figures match the books?</h2>';
+  if(figures.error) return '<div class="wlog">' + head + '<p class="muted">Could not load.</p></div>';
+  const rs = n => n == null ? '—' : (n < 0 ? '-₹' : '₹') + Math.abs(Number(n)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const chip = { differs:['red', 'Doesn’t match'], partial:['yellow', 'Partly checked'], waiting:['grey', 'Not checked yet'], syncing:['grey', 'Syncing'], agrees:['green', 'All match'] };
+  const rows = (figures.accounts || []).map(a => {
+    const c = chip[a.state] || ['grey', a.state];
+    const what = (a.differs || []).map(d => '<div><b>' + escapeHtml(d.what) + '</b>: Margyn ' + rs(d.margyn) + ', books ' + rs(d.books) + ', out by ' + rs(d.diff) + '<br><span class="muted" style="font-size:12px">' + escapeHtml(d.note || '') + (d.since ? ' · since ' + fmtDate(d.since) : '') + '</span></div>')
+      .concat((a.not_compared || []).length ? ['<div class="muted">Could not compare: ' + escapeHtml(a.not_compared.join(', ')) + '</div>'] : [])
+      .concat(a.error ? ['<div class="muted">The check failed: ' + escapeHtml(a.error) + '</div>'] : [])
+      .concat((a.books_notes || []).map(n => '<div class="muted" style="font-size:12px">In their books: ' + escapeHtml(n) + '</div>')).join('');
+    return '<tr><td>' + escapeHtml(a.label) + '</td><td><span class="chip ' + c[0] + '">' + c[1] + '</span></td><td class="num">' + (a.agreed != null ? a.agreed + ' match' : '—') + '</td><td>' + (what || '<span class="muted">—</span>') + '</td><td class="muted">' + (a.at ? fmtDate(a.at) : '—') + '</td></tr>';
+  }).join('');
+  return '<div class="wlog">' + head + '<table><thead><tr><th>Account</th><th>Result</th><th>Checks</th><th>What differs</th><th>Checked</th></tr></thead><tbody>'
+    + (rows || '<tr><td colspan="5" class="muted">No accounts with books connected.</td></tr>') + '</tbody></table><p class="muted" style="font-size:12px;margin:6px 0 0">Checked after every sync. A figure that doesn’t match is held back from updates and marked “still being matched” in the app. Can’t be proven from synced books: '
+    + escapeHtml((figures.not_provable || []).join('; ')) + '.</p></div>';
+}
 async function loadWatchLog(){
   try { watchLog = await api('?action=watch-log&day=' + istDayOffset(watchDay === 'yesterday' ? 1 : 0)); }
   catch(e){ if(e.gate) throw e; watchLog = { error: true }; }
@@ -693,6 +717,7 @@ async function load(){
       api('?action=partners'),
       api('?action=metrics').catch(() => null),
       loadWatchLog(),
+      loadFigures(),
       loadUnderstanding()
     ]);
     partners = res.partners || [];

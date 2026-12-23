@@ -388,6 +388,7 @@ function buildMessage(slot, ctx, fc, list, deep, state, snaps, snap, mode, o, ex
   const words = { firstName: extra.firstName, preview: extra.preview, company: shortCompany(extra.company) };
   // A customer's actionable point (late, short paid, gone quiet) wins over a background fact about them
   // (concentration): one point per customer, so the background one would otherwise take the slot.
+  list = brief.confirmed(snap, list); deep = brief.confirmed(snap, deep);
   const acting = new Set(list.filter((x) => x.party && !BACKGROUND.has(x.kind)).map((x) => E.niceName(x.party).toLowerCase()));
   const points = list.filter((x) => !brief.INSIGHT_KINDS.has(x.kind) && !(BACKGROUND.has(x.kind) && x.party && acting.has(E.niceName(x.party).toLowerCase())));
   if (INTRADAY.has(slot)) {
@@ -461,6 +462,9 @@ async function watchAccountInner(userId, opts) {
   if (slot === 'morning' && !o.previewOnly && !o.dryRun) {
     try { health = await booksHealth.runForAccount(userId, ctx, { now: o.now }); } catch (e) { health = { ran: false, reason: String(e.message || e).slice(0, 120) }; }
   }
+  // Margyn's figures against the books, kept for the Ops page (figureCheck.js): every account, every run, so Zoho
+  // and Odoo and a sync whose own check didn't run are covered too.
+  if (!o.previewOnly && !o.dryRun) await require('./figureCheck').record(userId, ctx, { now: o.now }).catch(() => null);
   const list = E.insights(ctx);
   let deep = [];
   try { deep = brief.deepInsights(ctx, fc); } catch (e) { /* the update goes out without it */ }

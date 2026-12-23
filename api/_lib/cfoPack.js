@@ -193,7 +193,8 @@ async function withBooks(deps, userId, period, snap, prev) {
   catch (e) { console.error('[cfo-pack] books not read:', e.message); }
   if (!ctx) return { snap, prev };
   const was = monthFromBooks(ctx, shiftPeriod(period, -1));
-  return { snap: Object.assign({}, snap, monthFromBooks(ctx, period)), prev: prev || was._books ? Object.assign({}, prev || {}, was) : null };
+  const f = require('./figureCheck').forCtx(ctx);
+  return { held: (f && f.held) || [], snap: Object.assign({}, snap, monthFromBooks(ctx, period)), prev: prev || was._books ? Object.assign({}, prev || {}, was) : null };
 }
 
 /* ---------- sending ---------- */
@@ -249,7 +250,9 @@ async function runCron(deps, opts = {}) {
     const reading = await closingSnapshot(deps.selectRows, p.id, period, historyFromOf(p.preferences));
     if (!reading) { out.skipped.push({ user_id: p.id, reason: 'no reading in ' + period }); continue; }
     const before = await closingSnapshot(deps.selectRows, p.id, shiftPeriod(period, -1), historyFromOf(p.preferences));
-    const { snap, prev } = await withBooks(deps, p.id, period, reading, before);
+    const { snap, prev, held } = await withBooks(deps, p.id, period, reading, before);
+    // An emailed report can't be taken back: it waits a day when a figure doesn't agree with the books (figureCheck.js).
+    if (held && held.length && !opts.force) { out.skipped.push({ user_id: p.id, reason: 'figures not confirmed against the books yet: ' + held.join(', ') }); continue; }
     const company = p.company_name || 'Your business';
     for (const r of todo) {
       const mail = buildEmail({ company, period, snap, prev, link: packLink(period), recipientName: r.name });

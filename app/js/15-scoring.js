@@ -607,6 +607,8 @@ async function resolveAndSaveSnapshot(){
   if(typeof mgLoadMargin === 'function' && (typeof mgBooksConnected === 'function' ? mgBooksConnected() : (typeof tallyConnected !== 'undefined' && tallyConnected))){
     try { await mgLoadMargin(); if(typeof mgMarginFresh === 'function') await mgMarginFresh(); } catch(e){}   // a reading is saved from this sync's figures
   }
+  // A figure still being matched with the books (server's figures_held) is not scored: the last reading stands.
+  if(typeof mgMar !== 'undefined' && mgMar && (mgMar.figures_held || []).length) return false;
   // Receivables and bills due come from the Receivables / Payables list, for every books system; load it first.
   // Tally used to go ahead without it, so a reading saved early was scored on Tally's raw bill list: bills long
   // paid but never matched, and a few stray supplier bills (23 Dec 2026).

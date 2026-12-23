@@ -32,6 +32,7 @@
  */
 
 const E = require('./booksEngine');
+const FIG = require('./figureCheck');
 const cashFlow = require('./cashFlowModel');
 
 const DAY = 86400000;
@@ -125,6 +126,13 @@ function tieVerdict(ctx, parties, now, prior) {
 }
 /** True when this read's balances and entries don't agree yet (tieVerdict): no cash figure, no "fell with no receipt". */
 const halfSynced = (snap) => !!(snap && snap.tie && snap.tie.ok === false);
+const isHeld = (snap, ...f) => !!(snap && snap.held && f.some((x) => snap.held.includes(x)));
+const HELD_LINE = (snap) => { const w = snap.held.map((x) => FIG.LABEL[x]).filter(Boolean); return `I'm still matching ${w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w[0]} with your books after the last sync, so I'll give ${w.length > 1 ? 'those figures' : 'that figure'} once they agree.`; };
+/** A finding that rests on a figure still being matched waits with it. */
+const POINT_FIGURE = { late: 'receivables', newly_overdue: 'receivables', old_debts: 'receivables', overdue_total: 'receivables', short_paid: 'receivables', slipping: 'receivables', collection_days: 'receivables',
+  quiet: 'sales', sales_trend: 'sales', concentration: 'sales', commission: 'payables', expense_jump: 'profit',
+  insight_slow: 'receivables', insight_late_share: 'receivables', insight_shrinking: 'sales', insight_growing: 'sales', insight_late_vs_borrowed: 'receivables' };
+const confirmed = (snap, list) => (snap && snap.held ? (list || []).filter((x) => !isHeld(snap, POINT_FIGURE[x.kind]) && !(x.kind === 'insight_late_vs_borrowed' && isHeld(snap, 'borrowed'))) : list);
 const HALF_SYNC_LINE = (ctx) => `Bank and cash: ${SRC(ctx)}'s balances and its entries don't agree yet (a sync is still catching up), so I'll give the figure once they do.`;
 
 function snapshot(ctx, fc, now, prior) {
@@ -150,8 +158,12 @@ function snapshot(ctx, fc, now, prior) {
   // Balances that moved with no entry behind them: the read is half updated, so no cash or borrowing figure.
   const tie = tieVerdict(ctx, parties, now, prior);
   if (tie && !tie.ok) { cash = null; borrowed = null; }
+  // Figures that don't agree with the books after the last sync (figureCheck.js): left out, and said so.
+  const held = (FIG.forCtx(ctx) || { held: [] }).held;
+  if (held.includes('cash')) cash = null;
+  if (held.includes('borrowed')) borrowed = null;
   return {
-    v: 1, basis, at: new Date(now || Date.now()).toISOString(), day: istDay(now), last_sync: ctx.lastSync || null,
+    v: 1, basis, ...(held.length ? { held } : {}), at: new Date(now || Date.now()).toISOString(), day: istDay(now), last_sync: ctx.lastSync || null,
     cash, borrowed, tie: tie || undefined,
     recv_total: Math.round([...owed.values()].reduce((s, g) => s + g.owed, 0)),
     recv_late30: Math.round([...owed.values()].reduce((s, g) => s + g.late30, 0)),
@@ -469,13 +481,14 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   if (snap.cash != null) stand.push(`Bank and cash ${inr(snap.cash)}${asOf}` + (prev && prev.cash != null && prev.day !== snap.day ? `, ${moved(snap.cash, prev.cash, `${dayBefore(prev.day, snap.day)} morning`, ctx)}` : '') +
     (snap.borrowed ? `. Overdraft and loans ${inr(snap.borrowed)}` : '') + '.');
   else if (halfSynced(snap)) stand.push(HALF_SYNC_LINE(ctx));
-  if (snap.recv_total) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
-    (prev && prev.recv_total && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
+  if (snap.held) stand.push(HELD_LINE(snap));
+  if (snap.recv_total && !isHeld(snap, 'receivables')) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
+    (prev && prev.recv_total && !isHeld(prev, 'receivables') && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
   // The Payables page counts everyone kept under creditors; say both parts so the two figures meet.
-  if (snap.pay_total) stand.push(`You owe suppliers ${inr(snap.pay_total)}` + (snap.pay_other >= threshold(ctx) ? `, and ${inr(snap.pay_other)} to commission agents, staff or family` : '') + '.');
+  if (snap.pay_total && !isHeld(snap, 'payables')) stand.push(`You owe suppliers ${inr(snap.pay_total)}` + (snap.pay_other >= threshold(ctx) ? `, and ${inr(snap.pay_other)} to commission agents, staff or family` : '') + '.');
   const mk = isoDay(ctx.today).slice(0, 7), dom = ctx.today.getUTCDate();
   const mtd = ctx.rows.filter((r) => r.mk === mk && r.dt <= ctx.today).reduce((s, r) => s + r.sales - r.returns, 0);
-  if (mtd > 0 && ctx.avgMonthlySales > 0) {
+  if (mtd > 0 && ctx.avgMonthlySales > 0 && !isHeld(snap, 'sales')) {
     const dim = new Date(Date.UTC(ctx.today.getUTCFullYear(), ctx.today.getUTCMonth() + 1, 0)).getUTCDate();
     // At 7:30 today has no sales yet, and after a missed sync neither do the days since: count the days in the books.
     const upTo = ctx.lastSync ? istDay(ctx.lastSync) : isoDay(ctx.today);
@@ -501,7 +514,7 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   if (g && g.left_to_pay >= 1000 && g.days_left >= 0 && g.days_left <= 20) {
     week.push(`GST for ${MON[+g.month.slice(5, 7) - 1]}: about ${inr(g.left_to_pay)}${g.paid ? ' still to pay' : ''}, due ${E.dayStr(g.due)} (${g.days_left} day${g.days_left === 1 ? '' : 's'}).`);
   }
-  if (!halfSynced(snap) && fc && fc.daily && fc.daily.close && fc.daily.close.length >= 7) {
+  if (!halfSynced(snap) && !isHeld(snap, 'cash', 'borrowed') && fc && fc.daily && fc.daily.close && fc.daily.close.length >= 7) {
     const c7 = fc.daily.close[6], lo = fc.daily.low[6], hi = fc.daily.high[6];
     week.push(`Cash in 7 days: likely ${inr(c7)}` + (lo != null && hi != null && hi > lo ? ` (${inr(lo)} to ${inr(hi)})` : '') + '.');
     const two = fc.daily.close.slice(0, 14);
@@ -519,7 +532,7 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   const text = fit([head, stand.length > 1 ? stand.join('\n') : null, wk, ySec, week.length > 1 ? week.join('\n') : null, pts, worth], foot);
   const headline = points.length
     ? (points.length === 1 ? 'One thing in your books needs you today: ' : `${points.length} things in your books need you today. The biggest: `) + points[0].title
-    : `Your morning update is ready: ${snap.cash != null ? `bank and cash ${inr(snap.cash)}, ` : halfSynced(snap) ? '' : 'bank and cash n/a, '}customers owe ${inr(snap.recv_total)}${asOf}.`;
+    : `Your morning update is ready: ${snap.cash != null ? `bank and cash ${inr(snap.cash)}, ` : halfSynced(snap) || snap.held ? '' : 'bank and cash n/a, '}${isHeld(snap, 'receivables') ? 'what happened yesterday and what is due this week' : `customers owe ${inr(snap.recv_total)}${asOf}`}.`;
   return { text, headline, send: true };
 }
 
@@ -538,7 +551,7 @@ function weekReview(ctx, snap, hist) {
     `Sales ${inr(last.sales)}${cmp(last.sales, before.sales)}`,
     `Paid out ${inr(last.out_total)}${cmp(last.out_total, before.out_total)}`];
   const wkAgo = ((snap.hist || hist || []).find((h) => h.day === isoDay(new Date(ctx.today.getTime() - 7 * DAY))));
-  if (wkAgo && wkAgo.recv_late30 != null) {
+  if (wkAgo && wkAgo.recv_late30 != null && !isHeld(snap, 'receivables')) {
     const d = snap.recv_late30 - wkAgo.recv_late30;
     lines.push(`Late money ${inr(snap.recv_late30)}, ${Math.abs(d) < threshold(ctx) ? 'about the same as a week ago' : `${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} on a week ago`}.`);
   }
@@ -610,6 +623,7 @@ function pulse(ctx, fc, snap, last, morningSnap, deadlines, o) {
     return { send: false, said: (last && last.day === today && last.said) || [], halfSynced: true,
       reason: `${SRC(ctx)}'s balances and its entries didn't agree yet (${o1 ? `${nice(o1.name)} moved ${inr(Math.abs(o1.gap - o1.was))} with no entry behind it` : 'a sync still catching up'}), so this waits for the next update.` };
   }
+  if (snap.held) return { send: false, said: (last && last.day === today && last.said) || [], reason: `Still matching ${snap.held.map((x) => FIG.LABEL[x]).join(', ')} with the books after the last sync, so this waits for the next update.` };
   // What was already said today is remembered whatever the basis; only comparisons need like for like.
   const said = new Set((last && last.day === today && last.said) || []);
   const prevSig = (last && last.day === today && last.sig) || null;
@@ -784,13 +798,14 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
   const ms = morningSnap && morningSnap.day === today ? morningSnap : null;
   if (snap.cash != null) day.push(`Bank and cash ${inr(snap.cash)}` + (ms && ms.cash != null ? `, ${moved(snap.cash, ms.cash, 'this morning', ctx)}` : '') + '.');
   else if (halfSynced(snap)) day.push(HALF_SYNC_LINE(ctx));
+  if (snap.held) day.push(HELD_LINE(snap));
   const usual = usualDay(ctx);
   if (usual) {
     const custIn = m.collected;
     const vs = [`Collected ${inr(custIn)} (usual ${inr(usual.collected)}) ${arrow(custIn, usual.collected)}`,
       `Sales ${inr(m.sales)} (usual ${inr(usual.sales)}) ${arrow(m.sales, usual.sales)}`,
       `Paid out ${inr(m.out_total)} (usual ${inr(usual.out)}) ${arrow(m.out_total, usual.out)}`];
-    if (ms && ms.recv_late30 != null) { const d = snap.recv_late30 - ms.recv_late30; vs.push(`Late money ${inr(snap.recv_late30)}` + (Math.abs(d) >= threshold(ctx) ? `, ${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} today ${d < 0 ? '↓' : '↑'}` : ', unchanged today')); }
+    if (ms && ms.recv_late30 != null && !isHeld(snap, 'receivables') && !isHeld(ms, 'receivables')) { const d = snap.recv_late30 - ms.recv_late30; vs.push(`Late money ${inr(snap.recv_late30)}` + (Math.abs(d) >= threshold(ctx) ? `, ${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} today ${d < 0 ? '↓' : '↑'}` : ', unchanged today')); }
     day.push('', '*Today against a usual day*', vs.join('\n'));
   }
 
@@ -863,6 +878,6 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
 }
 
 module.exports = {
-  snapshot, tieVerdict, halfSynced, comparable, movement, deepInsights, mix, morning, pulse, evening, usualDay, weekReview, whyNow, pointBlock, partyMoves, dueBetween, regularOut,
+  snapshot, tieVerdict, halfSynced, confirmed, isHeld, comparable, movement, deepInsights, mix, morning, pulse, evening, usualDay, weekReview, whyNow, pointBlock, partyMoves, dueBetween, regularOut,
   istDay, istStamp, booksOf, RECEIVABLE_KINDS, INSIGHT_KINDS, FOLLOW_UP_KINDS, MAX_POINTS
 };

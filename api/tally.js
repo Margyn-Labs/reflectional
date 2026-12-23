@@ -546,6 +546,8 @@ async function handleAnalytics(req, res) {
   const body = { connected: true, company_name: company, companies, last_sync_at: lastSync, stale_hours: staleH, truncated, ...out, ...extra,
     // Which books system this is, the others connected, and their headline figures side by side (never added).
     forecast_v2, cash_flow, borrowing, receipts_month: ctxB ? require('./_lib/booksEngine').monthlyReceipts(ctxB) : null,
+    // Figures that don't agree with the books after the last sync, by name only (figureCheck.js): the pages say so.
+    figures_held: ctxB ? require('./_lib/figureCheck').publicView(ctxB).held : [],
     books_source: book.source || 'tally', books_source_name: srcName, books_sources: book.sources || [], books_compare: book.compare || [] };
   // A placement Margyn just made changes the book next time (it is read with the book), so this is never kept past it.
   if (!placedNow) _analyticsDone.set(book, { k: doneKey, body });
@@ -1251,6 +1253,10 @@ async function handleHealth(req, res) {
     command = rows && rows[0] && rows[0].agent_command && typeof rows[0].agent_command === 'object' ? rows[0].agent_command : null;
     if (command) await updateRows('tally_installs', `id=eq.${inst.id}`, { agent_command: null });
   } catch (e) { command = null; /* column not migrated yet */ }
+  // The report is the last step of a sync: compare Margyn's figures with the books as they now stand (figureCheck.js).
+  // Behind the answer, so the agent never waits; where that isn't possible the next WhatsApp update's run does it.
+  const FC = require('./_lib/figureCheck');
+  FC.inBackground(() => FC.afterSync(inst.user_id));
   return json(res, 200, { ok: true, agent: agentDirective(command) });
 }
 

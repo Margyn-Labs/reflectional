@@ -241,13 +241,22 @@ function mgPageChip(page){
   try { const b = document.querySelector('#sidebarNav .pagenav button[data-view="' + (page || mgChipView || mgCurrentView) + '"] svg'); svg = b ? b.outerHTML : ''; } catch(e){}
   return svg ? '<span class="mg-ph-chip" aria-hidden="true">' + svg + '</span>' : '';
 }
+/* A figure that doesn't agree with the books after the last sync says so on the pages that show it. The server
+   names the figure (api/_lib/figureCheck.js); the difference is for Margyn to sort out, not the customer. */
+const MG_HELD_PAGES = { Receivables:['receivables'], Customers:['receivables'], Payables:['payables'], Vendors:['payables'], Cash:['cash', 'borrowed', 'cash_flow'], 'Cash flow':['cash', 'borrowed', 'cash_flow'],
+  Margin:['sales', 'profit', 'receivables', 'payables', 'cash'], 'CFO pack':['sales', 'profit', 'receivables', 'payables', 'cash'], Overview:['cash', 'receivables', 'payables', 'sales', 'profit'] };
+function mgHeldNote(o){
+  const held = (typeof mgMar !== 'undefined' && mgMar && mgMar.figures_held) || [], on = MG_HELD_PAGES[o.title] || MG_HELD_PAGES[o.group] || [];
+  const w = held.filter(h => on.includes(h.figure)).map(h => h.label);
+  return w.length ? '<div class="mg-posnote" role="note" data-figures-held>' + escapeHtml('Margyn is still matching ' + (w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w[0]) + ' with your books after the last sync, so treat ' + (w.length > 1 ? 'those figures' : 'that figure') + ' here as not final yet.') + '</div>' : '';
+}
 function mgPageHead(o){
   return '<div class="mg-ph">' + mgPageChip() + '<div class="mg-ph-l">' +
     '<div class="mg-crumb">' + escapeHtml(mgOrgShort() + ' / ' + o.group) + '</div>' +
     '<h1 class="mg-title">' + escapeHtml(o.title) + '</h1>' +
     (o.sub ? '<div class="mg-ph-sub">' + escapeHtml(o.sub) + '</div>' : '') +
     (o.scope ? '<div class="mg-scopeline">' + escapeHtml(o.scope) + '</div>' : '') +
-    '</div><div class="mg-ph-actions">' + (o.actions || '') + '</div></div>';
+    '</div><div class="mg-ph-actions">' + (o.actions || '') + '</div></div>' + mgHeldNote(o);
 }
 function mgBtn(label, attrs, primary){
   return '<button class="mg-btn' + (primary ? ' primary' : '') + '" type="button" ' + (attrs || '') + '>' + escapeHtml(label) + '</button>';

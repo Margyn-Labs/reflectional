@@ -252,7 +252,8 @@ async function loadTally(accountId, dir) {
       const led = supplierOpenItems(ctx);
       return {
         rows: led.items.filter((b) => b.amount > 0.5).map((b) => ({ party: b.party || 'Unknown', amount: b.amount, due: b.due_day, ref: b.ref, src: 'tally', kind: b.kind || 'trade' })),
-        truncated: false, basis: 'supplier_ledgers', advances: led.advances, other_owed: led.other || 0
+        truncated: false, basis: 'supplier_ledgers', advances: led.advances, other_owed: led.other || 0,
+        ...(require('./figureCheck').isHeld(ctx, 'payables') ? { not_confirmed: true } : {})
       };
     }
     const want = dir === 'recv' ? 'receivable' : 'payable';
@@ -266,6 +267,8 @@ async function loadTally(accountId, dir) {
         .filter((r) => r.amount > 0),
       truncated: !!(ctx.book && ctx.book.caps && ctx.book.caps.bills && ctx.book.caps.bills.truncated)
     };
+    // After the last sync this total doesn't agree with the books yet (figureCheck.js): the page says so and reminders wait.
+    if (require('./figureCheck').isHeld(ctx, dir === 'recv' ? 'receivables' : 'payables')) out.not_confirmed = true;
     if (dir === 'recv') { const n = require('./booksEngine').noCreditPeriod(ctx); if (n) out.no_credit_period = n; }
     if (dir === 'recv' && ctx.billTie && (ctx.billTie.trimmed.parties || ctx.billTie.added.parties)) Object.assign(out, { basis: 'bills_tied_to_ledgers', tie: ctx.billTie });
     return out;

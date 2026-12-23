@@ -1180,7 +1180,8 @@ async function syncChaseQueueAllSources(userId, config) {
   }
   const { items: every, openIds } = chase.chaseItemsFromPosition(pos.groups);
   // Tally's bill list alone, not lined up with the ledgers (moneyModel.loadTally): it can still list paid bills, so nobody is chased from it.
-  const unchecked = ((pos.coverage || {}).tally || {}).basis === 'bills_not_checked';
+  // Nor from a total that doesn't agree with the books after the last sync (figureCheck.js).
+  const tc = (pos.coverage || {}).tally || {}, unchecked = tc.basis === 'bills_not_checked' || !!tc.not_confirmed;
   const items = unchecked ? every.filter((i) => i.src !== 'tally') : every;
   const readCleanly = !Object.keys(pos.errors || {}).length && !unchecked;
 

@@ -180,7 +180,7 @@ async function cashForecast(who, d) {
   const { ctx } = await d.booksTools.contextFor(who.accountId);
   if (!ctx) return { note: 'No books are connected, so there is no forecast yet.' };
   const fc = await d.booksTools.forecastFor(ctx, who.accountId);
-  return fc || { note: 'Not enough history in the books yet to forecast cash.' };
+  return fc ? require('./figureCheck').label('cash_and_loans', {}, fc, ctx) : { note: 'Not enough history in the books yet to forecast cash.' };
 }
 
 async function flags(who, d) {
