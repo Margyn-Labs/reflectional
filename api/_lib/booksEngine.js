@@ -332,6 +332,15 @@ function moneyByRow(ctx) {
     if (cash && (r.kind === 'receipt' || r.kind === 'payment') && new Set(r.lines.filter((l) => l.bucket === 'debtor' || l.bucket === 'creditor' || l.party).map((l) => nameKey(l.ledger))).size > 1) r.total = Math.abs(moved);
   }
 }
+/** What customers pay in a usual month, counter sales included: the same closed months the Pulse Score averages sales over. */
+function monthlyReceipts(ctx) {
+  const pnl = ((ctx.analytics || {}).pnl || []).filter((r) => !r.provisional && !r.partial_start && num(r.net_sales) > 0).slice(-6);
+  const whole = pnl.filter((r) => !r.costs_incomplete), months = new Set((whole.length ? whole : pnl).map((r) => r.month));
+  if (!months.size) return null;
+  let t = 0;
+  for (const r of ctx.rows) if (months.has(r.day.slice(0, 7))) t += num(r.from_customers);
+  return Math.max(0, Math.round(t / months.size));
+}
 /** Who an entry's money came from (receipts: customers) or went to (payments): [[name, amount]], every party on it. */
 function moneyParts(r, measure, anyParty) {
   if (!r.moved) return [];
@@ -427,7 +436,7 @@ function summary(ctx, args) {
   };
   if (noGstOnSales(ctx) && t.net_sales > 0 && Math.abs(t.tax_out) < 1) {
     delete out.gst_on_sales_less_gst_on_purchases;
-    out.gst = `No GST is charged on sales in ${SRC(ctx)}. GST paid on purchases, kept apart in the books: ${inr(t.tax_in)}. This is not a refund due.`;
+    out.gst = `No GST is charged on sales in ${SRC(ctx)}.` + (t.tax_in >= 1 ? ` GST paid on purchases, kept apart in the books: ${inr(t.tax_in)}. This is not a refund due.` : '');
   }
   // The whole synced year: Tally's stock change is known, so give the profit after it too.
   const P = ctx.analytics.period || {};
@@ -1671,7 +1680,7 @@ function buildInsights(book, analytics, opts) {
 }
 
 module.exports = {
-  noCreditPeriod,
+  noCreditPeriod, monthlyReceipts,
   inr, pctStr, dayStr, resolvePeriod, PERIODS, MEASURES, GROUPS,
   prepare, summary, breakdown, findEntries, moneyOwed, partyProfile, products, cashAndDebt, ledgerTie, isBorrowing, insights, attention, openingRead,
   buildInsights, kitsTable, branchTable, concentration, quietCustomers, matcher, branchOf, kindOf, niceName,

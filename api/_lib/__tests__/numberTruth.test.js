@@ -242,6 +242,9 @@ async function reading(canLoad, pos) {
   check('and if that list can\'t load, no wrong reading is saved', b.length === 0, b);
   const raw = await reading(true, { receivables: { coverage: { tally: { basis: 'bills_not_checked' } }, groups: [] }, payables: { coverage: {}, groups: [] } }).catch((e) => [{ err: e.message }]);
   check('nor when the list could only be read from Tally\'s raw bills', raw.length === 0, raw);
+  const shop = biz({ Bank: -330000 }); for (const m of ['05', '06', '07', '08', '09']) { shop.v('Sales', `2026-${m}-10`, 'Cash', [['Cash', -350000, 1], ['Sales', 350000]]); sale(shop, `2026-${m}-12`, 'Asha', 250000); receipt(shop, `2026-${m}-14`, 'Asha', 250000); }
+  let took = null, sc = {}; try { took = E.monthlyReceipts(shop.ctx()); const g = vm.createContext({ Math, Number, Object, Array, isFinite, console, inr: String, clamp: (n) => Math.max(0, Math.min(100, n)) }); vm.runInContext(appJs('15-scoring.js') + ';this.f = scorePayables;', g); sc = g.f(1000000, 330000, { recvTotal: 300, recv90: 0, revenue: 600000, receipts: took }); } catch (e) { sc = { err: e.message }; }
+  check('a shop paid at the counter: a month\'s takings (₹6 L) count as money coming in', took === 600000 && sc.score > 40 && sc.score < 46, [took, sc]);
   let o = {}; try { const g = vm.createContext({ Number, mgPos: POS }); const src = appJs('11-connectors.js'), at = src.indexOf('function tallyOwedNow'); vm.runInContext(src.slice(at, src.indexOf('function renderTallyTab')) + ';this.f = tallyOwedNow;', g); o = g.f(RAW); } catch (e) { o = { err: e.message }; }
   check('the Tally tab shows those same totals', o.recv === 500 && o.pay === 9000 && o.overdue === 9300, o);
 console.log(`\n${pass} passed, ${fail} failed`);

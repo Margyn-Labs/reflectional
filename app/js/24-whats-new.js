@@ -22,6 +22,8 @@ const MG_RELEASES = [
         how:'Nothing to do. If a figure looks different from last week, ask Margyn <b>“how is this worked out?”</b>' },
       { t:'Kits now show their cost', what:'If you put kits together with manufacturing entries in Tally, their margin is now worked out from the cost of the parts.',
         how:'Ask <b>“which kits make the most money?”</b> or open <b>Margin</b>.' },
+      { t:'Pulse Score counts money taken at the counter', what:'If customers mostly pay you on the spot, a usual month of takings now counts as money coming in when we score your bills due. Readings also wait until the full list of who owes what has loaded.',
+        how:'Open <b>Pulse Score</b> → <b>Show the math</b>.' },
       { t:'WhatsApp updates you can rely on', what:'A payment entered late is no longer mistaken for a credit note, a customer is only called sorted when they have really paid, and GST stops showing as due once it is paid.',
         how:'Your updates come at the same times as before.' }
     ]

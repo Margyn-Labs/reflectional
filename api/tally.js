@@ -545,7 +545,7 @@ async function handleAnalytics(req, res) {
   sw.mark('forecast');
   const body = { connected: true, company_name: company, companies, last_sync_at: lastSync, stale_hours: staleH, truncated, ...out, ...extra,
     // Which books system this is, the others connected, and their headline figures side by side (never added).
-    forecast_v2, cash_flow, borrowing,
+    forecast_v2, cash_flow, borrowing, receipts_month: ctxB ? require('./_lib/booksEngine').monthlyReceipts(ctxB) : null,
     books_source: book.source || 'tally', books_source_name: srcName, books_sources: book.sources || [], books_compare: book.compare || [] };
   // A placement Margyn just made changes the book next time (it is read with the book), so this is never kept past it.
   if (!placedNow) _analyticsDone.set(book, { k: doneKey, body });

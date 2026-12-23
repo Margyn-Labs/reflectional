@@ -48,7 +48,7 @@
     payables_vital: {
       label: 'Payables Due (vital)', aliases: ['payables score', 'payables due score'],
       what: 'Bills due in the next 30 days against the money you will have in them.',
-      formula: 'Cover = (cash + undrawn overdraft + collections in a month) ÷ payables due in 30 days. Collections in a month = what customers owe that is not over 90 days late, capped at one month of sales. Score = 100 at cover of 1.5 or more, 0 at 0.5 or less, in between (cover − 0.5) × 100. Nothing due scores 100.',
+      formula: 'Cover = (cash + undrawn overdraft + collections in a month) ÷ payables due in 30 days. Collections in a month = what customers owe that is not over 90 days late, or what they pay in a usual month if that is more, capped at one month of sales. Score = 100 at cover of 1.5 or more, 0 at 0.5 or less, in between (cover − 0.5) × 100. Nothing due scores 100.',
       notes: ['Readings saved before 12 Oct 2026 used payables ÷ cash alone (half your cash or more scored 0), which scored any business that pays its bills from collections at 0.'],
       inputs: ['paySoon', 'cash'], weight: 'Payables Due (30d)',
       code: '15-scoring.js scorePayables', page: 'payables'
