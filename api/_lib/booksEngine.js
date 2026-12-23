@@ -183,7 +183,9 @@ function prepare(book, opts) {
   const analytics = o.analytics || A.computeAnalytics({
     ledgers: book.ledgers, vouchers: book.vouchers, bills: book.bills, overrides: book.overrides || {},
     syncRuns: book.syncRuns || [], diagnostics: book.diagnostics || null, edition: book.edition || null, now,
-    balance_convention: book.balance_convention, priorLedgers: book.priorLedgers || [], itemMaster: book.item_master || [], source: book.source || 'tally'
+    balance_convention: book.balance_convention, priorLedgers: book.priorLedgers || [], itemMaster: book.item_master || [], source: book.source || 'tally',
+    // The same "last 90 days" the Margin page uses: they end where the data ends.
+    dataAsOf: (book.files && book.files.recovered && book.files.recovered.as_at) || book.lastSync || null
   });
   // The books handed to computeAnalytics are already as of today, so ledgers renamed in Tally are already moved
   // (tallyAnalytics.renamedInTally) and it would find none: keep the list asOfToday made, for the data check.
@@ -741,7 +743,7 @@ function moneyOwed(ctx, args) {
   const top = Math.max(1, Math.min(25, parseInt(a.top, 10) || 10));
   const wc = ctx.analytics.working_capital || {};
   const out = {
-    source: sourceLine(ctx) + ' Bill-wise outstanding as of the last sync.',
+    source: sourceLine(ctx) + (dir === 'payable' && wc.suppliers_tracked_billwise === false && isTallyBook(ctx) ? ' From each supplier\'s ledger balance as of the last sync.' : ' Bill-wise outstanding as of the last sync.'),
     direction: dir === 'payable' ? 'what you owe vendors' : 'what customers owe you',
     total: inr(total), overdue: inr(overdue) + (total ? ' (' + pctStr(pctOf(overdue, total)) + ')' : ''),
     parties: parties.length,
@@ -921,6 +923,11 @@ function partyProfile(ctx, args) {
   return out;
 }
 
+/** "Cash" on a counter sale is many buyers, not one. */
+function isCounter(ctx, party) {
+  const b = ctx.cls(party);
+  return b === 'cash' || b === 'bank' || norm(party) === norm('(no party)') || /^(cash|cash (sales?|a\/?c|account)|counter sales?|walk.?in.*)$/i.test(String(party || '').trim());
+}
 function byNet(rows) {
   const m = new Map();
   for (const r of rows) {
@@ -971,7 +978,9 @@ function products(ctx, args) {
   const a = args || {};
   const per = resolvePeriod(a.period || 'this_fy', ctx.now);
   const stats = productStats(ctx, per);
-  if (!stats.length) return { source: sourceLine(ctx), note: ctx.rows.some((r) => r.items.length) ? 'No items sold in ' + per.label + '.' : SRC(ctx) + ' hasn\'t sent item lines yet, so product figures aren\'t available.' };
+  if (!stats.length) return { source: sourceLine(ctx), note: ctx.rows.some((r) => r.items.length) ? 'No items sold in ' + per.label + '.' : isTallyBook(ctx) && ctx.rows.some((r) => r.kind === 'sales')
+    ? 'The sales entries in Tally carry no items or quantities, only amounts, so there are no product figures to give. They appear once sales are entered with stock items.'
+    : SRC(ctx) + ' hasn\'t sent item lines yet, so product figures aren\'t available.' };
   const fmt = (s) => ({ item: s.g.item, sold: Math.round(s.g.qty).toLocaleString('en-IN') + (s.g.unit ? ' ' + s.g.unit.toLowerCase() : ''), sales: inr(s.g.value), avg_price: s.price != null ? inr(s.price) : null, avg_cost: s.cost != null ? inr(s.cost) : null, margin: s.margin != null ? inr(s.margin) : null, margin_pct: s.marginPct != null ? pctStr(s.marginPct) : null, flags: s.flags.length ? s.flags : undefined });
 
   if (a.name) {
@@ -1213,6 +1222,24 @@ function cashAndDebt(ctx) {
 const SEV = { high: 3, medium: 2, low: 1 };
 
 /** Customers who paid in the last `days` days: nameKey -> their latest receipt. */
+/**
+ * Last month's GST: the books' estimate, less what has gone out as GST since the month began. One figure for the
+ * alert and the update's "this week" line; paid means it stops being asked for.
+ */
+function gstDue(ctx) {
+  if (noGstOnSales(ctx)) return null;
+  const mk = isoDay(ctx.today).slice(0, 7);
+  const g = ((ctx.analytics || {}).gst_estimate || []).filter((x) => x.month < mk).slice(-1)[0];
+  if (!g || !(num(g.net_payable_estimate) > 0)) return null;
+  const [y, m] = g.month.split('-').map(Number);
+  const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));
+  if (isoDay(due).slice(0, 7) !== mk) return null;   // an older month: nothing newer in the books to go by
+  const { cashEvents } = require('./cashFlowModel');
+  const paid = cashEvents(ctx, ctx.rows.filter((r) => r.mk === mk && r.dt <= ctx.today), { overdraft: true })
+    .filter((e) => e.category === 'tax' && e.amount < 0 && !A.NOT_GST.test(e.ledger || '')).reduce((t, e) => t - e.amount, 0);
+  const estimate = num(g.net_payable_estimate);
+  return { month: g.month, estimate, paid, left_to_pay: Math.max(0, estimate - paid), due, days_left: Math.round((due - ctx.today) / DAY) };
+}
 function recentReceipts(ctx, days) {
   const from = addDays(ctx.today, -days), out = new Map();
   for (const r of ctx.rows) {
@@ -1220,7 +1247,7 @@ function recentReceipts(ctx, days) {
     // Every customer on the receipt, not only the first one named.
     const by = new Map();
     for (const l of r.lines) if (l.bucket === 'debtor') { const k = norm(l.ledger); by.set(k, (by.get(k) || 0) + l.amount); }
-    for (const [k, a] of by) { if (a < 0.5) continue; const p = out.get(k); if (!p || r.dt > p.dt) out.set(k, { dt: r.dt, amount: a }); }
+    for (const [k, a] of by) { if (a < 0.5) continue; const p = out.get(k); if (!p || r.dt > p.dt) out.set(k, { dt: r.dt, amount: a }); else if (r.day === isoDay(p.dt)) p.amount += a; }
   }
   return out;
 }
@@ -1337,7 +1364,7 @@ function insights(ctx) {
   // Concentration.
   const ranked = byNet(ctx.rows.filter((r) => inPeriod(r, fy)));
   const totNet = ranked.reduce((s, g) => s + g.net, 0);
-  if (ranked.length && totNet > 0) {
+  if (ranked.length && totNet > 0 && !isCounter(ctx, ranked[0].party)) {
     const s1 = pctOf(ranked[0].net, totNet), s5 = pctOf(ranked.slice(0, 5).reduce((s, g) => s + g.net, 0), totNet);
     if (s1 >= 15 || s5 >= 50) {
       const owes = recvParties.find((g) => norm(g.party) === norm(ranked[0].party));
@@ -1430,15 +1457,11 @@ function insights(ctx) {
     action: 'Check the unit on this item in ' + SRC(ctx) + '.', ask: `Tell me about ${s.g.item}` });
 
   // GST due.
-  const cur = isoDay(ctx.today).slice(0, 7);
-  const lastGst = (an.gst_estimate || []).filter((g) => g.month < cur).slice(-1)[0];
-  if (lastGst && num(lastGst.net_payable_estimate) >= M / 2) {
-    const [y, m] = lastGst.month.split('-').map(Number);
-    const due = new Date(Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 20));
-    const left = Math.round((due - ctx.today) / DAY);
-    if (left >= 0 && left <= 20) push({ key: 'gst:' + lastGst.month, kind: 'gst_due', severity: left <= 7 ? 'high' : 'medium', impact: num(lastGst.net_payable_estimate),
-      title: `GST for ${monthLabel(lastGst.month)} looks like about ${inr(lastGst.net_payable_estimate)}, usually due ${dayStr(due)}.`,
-      detail: 'Estimate from your ' + SRC(ctx) + ' tax ledgers (output less input). Your CA\'s return is the real figure.',
+  const gd = gstDue(ctx);
+  if (gd && gd.left_to_pay >= M / 2) {
+    if (gd.days_left >= 0 && gd.days_left <= 20) push({ key: 'gst:' + gd.month, kind: 'gst_due', severity: gd.days_left <= 7 ? 'high' : 'medium', impact: gd.left_to_pay,
+      title: `GST for ${monthLabel(gd.month)} looks like about ${inr(gd.left_to_pay)}${gd.paid ? ' still to pay' : ''}, usually due ${dayStr(gd.due)}.`,
+      detail: (gd.paid ? `${inr(gd.paid)} of about ${inr(gd.estimate)} has been paid this month. ` : '') + 'Estimate from your ' + SRC(ctx) + ' tax ledgers (output less input). Your CA\'s return is the real figure.',
       action: 'Keep the cash ready.', ask: 'How much GST do I owe?' });
   }
 
@@ -1599,8 +1622,9 @@ function branchTable(ctx) {
 
 function concentration(ctx) {
   const fy = resolvePeriod('this_fy', ctx.now);
-  const ranked = byNet(ctx.rows.filter((r) => inPeriod(r, fy)));
-  const tot = ranked.reduce((s, g) => s + g.net, 0);
+  const ranked = byNet(ctx.rows.filter((r) => inPeriod(r, fy))).filter((g) => !isCounter(ctx, g.party));
+  if (!ranked.length) return null;
+  const tot = byNet(ctx.rows.filter((r) => inPeriod(r, fy))).reduce((s, g) => s + g.net, 0);
   if (!tot) return null;
   const share = (n) => pctOf(ranked.slice(0, n).reduce((s, g) => s + g.net, 0), tot);
   return { customers: ranked.length, top1: { party: ranked[0].party, share_pct: share(1) }, top5_pct: share(5), top10_pct: share(10) };
@@ -1630,5 +1654,5 @@ module.exports = {
   inr, pctStr, dayStr, resolvePeriod, PERIODS, MEASURES, GROUPS,
   prepare, summary, breakdown, findEntries, moneyOwed, partyProfile, products, cashAndDebt, ledgerTie, isBorrowing, insights, attention, openingRead,
   buildInsights, kitsTable, branchTable, concentration, quietCustomers, matcher, branchOf, kindOf, niceName,
-  billRows, dailySales90, lateRanking, recentReceipts
+  billRows, dailySales90, lateRanking, recentReceipts, gstDue
 };

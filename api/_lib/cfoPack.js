@@ -101,11 +101,11 @@ function buildEmail({ company, period, snap, prev, link, recipientName }) {
   const rows = [
     ['Cash at month end', snap.cash, prev && prev.cash, true],
     ['Revenue', snap.revenue, prev && prev.revenue, true],
-    ['Net profit', snap.net_profit, prev && prev.net_profit, true],
+    [snap._books ? 'Net profit (before stock change)' : 'Net profit', snap.net_profit, prev && prev.net_profit, true],
     ['Receivables outstanding', snap.recv_total, prev && prev.recv_total, false],
     ['Of which 90+ days', snap.recv_90, prev && prev.recv_90, false],
     ['Payables due in 30 days', snap.pay_soon, prev && prev.pay_soon, false],
-    ['GST payable', snap.gst_payable, prev && prev.gst_payable, false]
+    [snap._books ? 'GST for the month (estimate)' : 'GST payable', snap.gst_payable, prev && prev.gst_payable, false]
   ];
   const chg = (a, b, goodUp) => {
     const p = pct(Number(a), Number(b));
@@ -137,7 +137,7 @@ function buildEmail({ company, period, snap, prev, link, recipientName }) {
     '<tr><td style="padding:20px 24px"><a href="' + esc(link) + '" style="display:inline-block;background:#0E8F5C;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:10px 16px;border-radius:6px">Open the full pack</a>' +
       '<div style="font-size:12px;color:#8B93A0;margin-top:8px">Cash by source, receivables ageing, payables, GST and the 13-week forecast. You’ll be asked to log in.</div></td></tr>' +
     '<tr><td style="padding:16px 24px 24px;border-top:1px solid #ECEAE4;font-size:12px;color:#8B93A0;line-height:1.5">' +
-      'Figures are from ' + esc(company) + '’s closing Margyn reading for ' + esc(label) + ', each taken from its most trusted connected source. Figures from different sources are never added together.<br>' +
+      'Figures are from ' + esc(company) + '’s closing Margyn reading for ' + esc(label) + ', each taken from its most trusted connected source.' + (snap._books ? ' Cash, revenue, profit and GST are the month\'s own, from the books.' : '') + (snap.costs_incomplete ? ' Some running costs for the month look not yet entered, so profit may be overstated.' : '') + ' Figures from different sources are never added together.<br>' +
       'You get this because ' + esc(company) + ' added you to its monthly CFO pack in Margyn. To stop it, ask them to remove you under CFO pack → Delivery.</td></tr>' +
     '</table></td></tr></table></body></html>';
   const text = label + ' CFO pack: ' + company + '\n' + scope.replace(/&amp;/g, '&') + '\n\n' +
@@ -165,6 +165,35 @@ async function closingSnapshot(selectRows, userId, period, historyFrom) {
   const rows = await selectRows('snapshots', 'select=' + SNAP_COLS + '&user_id=eq.' + encodeURIComponent(userId) +
     '&created_at=gte.' + encodeURIComponent(start) + '&created_at=lt.' + encodeURIComponent(end) + '&order=created_at.desc&limit=1');
   return rows[0] || null;
+}
+
+/**
+ * The month's own figures from the books. A saved reading's sales and profit are an average over several months, its
+ * cash is the day of the reading and its GST is the month before, so an email headed "November" showed none of
+ * November's. Fields the books can't give for a past month stay as the reading had them.
+ */
+function monthFromBooks(ctx, period) {
+  const an = (ctx && ctx.analytics) || {}, out = {};
+  const row = (an.pnl || []).find((r) => r.month === period);
+  if (row && !row.provisional) {
+    out.revenue = Number(row.net_sales) || 0; out.net_profit = Number(row.net_profit_pre_stock) || 0; out._books = true;
+    if (row.costs_incomplete) out.costs_incomplete = true;
+  }
+  const last = new Date(Date.UTC(+period.slice(0, 4), +period.slice(5, 7), 0)).toISOString().slice(0, 10);
+  const pts = ((an.cash_history || {}).points) || [];
+  if (pts.length && pts[0].date <= last && pts[pts.length - 1].date >= last) { const p = pts.filter((x) => x.date <= last).pop(); if (p) out.cash = Number(p.cash); }
+  const g = (an.gst_estimate || []).find((x) => x.month === period);
+  if (g) out.gst_payable = Math.max(0, Number(g.net_payable_estimate) || 0);
+  return out;
+}
+/** Readings with the books' own month figures over them. Without books (or if they can't be read) the readings stand. */
+async function withBooks(deps, userId, period, snap, prev) {
+  let ctx = null;
+  try { const r = await (deps.contextFor || require('./booksTools').contextFor)(userId); ctx = r && r.ctx; }
+  catch (e) { console.error('[cfo-pack] books not read:', e.message); }
+  if (!ctx) return { snap, prev };
+  const was = monthFromBooks(ctx, shiftPeriod(period, -1));
+  return { snap: Object.assign({}, snap, monthFromBooks(ctx, period)), prev: prev || was._books ? Object.assign({}, prev || {}, was) : null };
 }
 
 /* ---------- sending ---------- */
@@ -217,9 +246,10 @@ async function runCron(deps, opts = {}) {
     } catch (e) { out.skipped.push({ user_id: p.id, reason: 'could not read past deliveries' }); continue; }
     const todo = cfg.recipients.filter((r) => !done.has(r.email));
     if (!todo.length) continue;
-    const snap = await closingSnapshot(deps.selectRows, p.id, period, historyFromOf(p.preferences));
-    if (!snap) { out.skipped.push({ user_id: p.id, reason: 'no reading in ' + period }); continue; }
-    const prev = await closingSnapshot(deps.selectRows, p.id, shiftPeriod(period, -1), historyFromOf(p.preferences));
+    const reading = await closingSnapshot(deps.selectRows, p.id, period, historyFromOf(p.preferences));
+    if (!reading) { out.skipped.push({ user_id: p.id, reason: 'no reading in ' + period }); continue; }
+    const before = await closingSnapshot(deps.selectRows, p.id, shiftPeriod(period, -1), historyFromOf(p.preferences));
+    const { snap, prev } = await withBooks(deps, p.id, period, reading, before);
     const company = p.company_name || 'Your business';
     for (const r of todo) {
       const mail = buildEmail({ company, period, snap, prev, link: packLink(period), recipientName: r.name });
@@ -251,9 +281,9 @@ async function sendTest(deps, { user, period }) {
   if (recent.length >= 5) return { status: 429, body: { error: 'That’s five test emails today. Try again tomorrow.' } };
   const [prof] = await deps.selectRows('profiles', 'select=company_name,preferences&id=eq.' + encodeURIComponent(user.id));
   const from = historyFromOf(prof && prof.preferences);
-  const snap = await closingSnapshot(deps.selectRows, user.id, per, from);
-  if (!snap) return { status: 404, body: { error: 'There’s no reading for ' + periodLabel(per) + ' yet.' } };
-  const prev = await closingSnapshot(deps.selectRows, user.id, shiftPeriod(per, -1), from);
+  const reading = await closingSnapshot(deps.selectRows, user.id, per, from);
+  if (!reading) return { status: 404, body: { error: 'There’s no reading for ' + periodLabel(per) + ' yet.' } };
+  const { snap, prev } = await withBooks(deps, user.id, per, reading, await closingSnapshot(deps.selectRows, user.id, shiftPeriod(per, -1), from));
   const mail = buildEmail({ company: (prof && prof.company_name) || 'Your business', period: per, snap, prev, link: packLink(per) });
   mail.subject = '[Test] ' + mail.subject;
   const row = { user_id: user.id, report: 'cfo_pack', period: per, kind: 'test', recipient_email: String(user.email).toLowerCase(), provider: 'resend' };
@@ -268,5 +298,5 @@ async function sendTest(deps, { user, period }) {
 }
 
 module.exports = {
-  runCron, sendTest, sendViaResend, buildEmail, packConfig, isDue, previousPeriod, shiftPeriod, periodBounds, periodLabel, inr, inrShort, isPeriod
+  runCron, sendTest, sendViaResend, buildEmail, monthFromBooks, packConfig, isDue, previousPeriod, shiftPeriod, periodBounds, periodLabel, inr, inrShort, isPeriod
 };

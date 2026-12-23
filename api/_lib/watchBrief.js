@@ -158,10 +158,14 @@ function snapshot(ctx, fc, now, prior) {
     pay_total: Math.round(pay.reduce((s, b) => s + b.amount, 0)),
     parties, points: [],
     // Entries dated today or yesterday that were already in the books, so the next update can tell what's new.
-    seen: ctx.rows.filter((r) => r.guid && r.dt.getTime() >= ctx.today.getTime() - DAY).map((r) => r.guid)
+    seen: ctx.rows.filter((r) => r.guid && r.dt.getTime() >= ctx.today.getTime() - DAY).map((r) => r.guid),
+    // Receipts from the two weeks before that: one typed in late, under its real date, is still a new receipt.
+    seen_receipts: ctx.rows.filter((r) => r.guid && r.kind === 'receipt' && r.dt.getTime() < ctx.today.getTime() - DAY && r.dt.getTime() >= ctx.today.getTime() - 14 * DAY).map((r) => r.guid)
   };
 }
 
+/** Money through the overdraft is money in and out too: a customer who pays into it has paid. */
+const OWN = { overdraft: true };
 /** The average working day over the last four weeks (days with any entry): money in from customers, sales, money out. */
 function usualDay(ctx) {
   const from = ctx.today.getTime() - 28 * DAY, to = ctx.today.getTime();
@@ -169,7 +173,7 @@ function usualDay(ctx) {
   const days = new Set(rows.map((r) => r.day));
   if (days.size < 5) return null;
   let collected = 0, out = 0, sales = 0;
-  for (const e of cashFlow.cashEvents(ctx, rows)) {
+  for (const e of cashFlow.cashEvents(ctx, rows, OWN)) {
     if (e.category === 'transfers_loans') continue;
     if (e.amount > 0 && e.category === 'customers') collected += e.amount; else if (e.amount < 0) out += -e.amount;
   }
@@ -183,7 +187,7 @@ function timeIST(iso) { const s = istStamp(iso); return s ? s.split(', ')[1] : n
 function movement(ctx, days, only) {
   const set = new Set(days || []);
   const rows = only || ctx.rows.filter((r) => set.has(r.day));
-  const ev = cashFlow.cashEvents(ctx, rows);
+  const ev = cashFlow.cashEvents(ctx, rows, OWN);
   const inBy = new Map(), outBy = new Map();
   let inTot = 0, outTot = 0;
   for (const e of ev) {
@@ -205,7 +209,7 @@ function movement(ctx, days, only) {
   let sales = 0, invoices = 0;
   for (const r of rows) if (r.kind === 'sales') { sales += r.sales - r.returns; invoices++; }
   return {
-    in_total: inTot, out_total: outTot, sales, invoices,
+    in_total: inTot, collected: ev.reduce((t, e) => t + (e.amount > 0 && e.category === 'customers' ? e.amount : 0), 0), out_total: outTot, sales, invoices,
     in_by: [...inBy.entries()].sort((a, b) => b[1] - a[1]),
     out_by: [...outBy.entries()].map(([cat, g]) => ({ cat, amount: g.amount, top: [...g.top.entries()].sort((a, b) => b[1] - a[1]) })).sort((a, b) => b.amount - a.amount),
     big_out: ev.filter((e) => e.amount < 0 && e.category !== 'transfers_loans' && -e.amount >= 2 * threshold(ctx))
@@ -461,18 +465,22 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   // Figures from a sync before today say so on the line itself: the WhatsApp template carries this section without
   // the heading that names the sync (26 Oct 2026: Saturday's ₹13.9 L went out on Monday as today's cash).
   const asOf = ctx.lastSync && istDay(ctx.lastSync) !== snap.day ? ` (books as of ${istStamp(ctx.lastSync)})` : '';
-  if (snap.cash != null) stand.push(`Bank and cash ${inr(snap.cash)}${asOf}` + (prev && prev.day !== snap.day ? `, ${moved(snap.cash, prev.cash, `${dayBefore(prev.day, snap.day)} morning`, ctx)}` : '') +
+  if (snap.cash != null) stand.push(`Bank and cash ${inr(snap.cash)}${asOf}` + (prev && prev.cash != null && prev.day !== snap.day ? `, ${moved(snap.cash, prev.cash, `${dayBefore(prev.day, snap.day)} morning`, ctx)}` : '') +
     (snap.borrowed ? `. Overdraft and loans ${inr(snap.borrowed)}` : '') + '.');
   else if (halfSynced(snap)) stand.push(HALF_SYNC_LINE(ctx));
   if (snap.recv_total) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
-    (prev && prev.recv_total ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
+    (prev && prev.recv_total && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
   if (snap.pay_total) stand.push(`You owe suppliers ${inr(snap.pay_total)}.`);
   const mk = isoDay(ctx.today).slice(0, 7), dom = ctx.today.getUTCDate();
   const mtd = ctx.rows.filter((r) => r.mk === mk && r.dt <= ctx.today).reduce((s, r) => s + r.sales - r.returns, 0);
   if (mtd > 0 && ctx.avgMonthlySales > 0) {
     const dim = new Date(Date.UTC(ctx.today.getUTCFullYear(), ctx.today.getUTCMonth() + 1, 0)).getUTCDate();
-    stand.push(`${MONTH_NAME[ctx.today.getUTCMonth()]} so far: sales ${inr(mtd)} in ${dom} day${dom === 1 ? '' : 's'}` +
-      (dom >= 7 ? `, on pace for ${inr(mtd / dom * dim)} against your usual ${inr(ctx.avgMonthlySales)}.` : ` (your usual month is ${inr(ctx.avgMonthlySales)}).`));
+    // At 7:30 today has no sales yet, and after a missed sync neither do the days since: count the days in the books.
+    const upTo = ctx.lastSync ? istDay(ctx.lastSync) : isoDay(ctx.today);
+    const has = ctx.rows.some((r) => r.kind === 'sales' && r.day === isoDay(ctx.today));
+    const days = Math.max(1, upTo < isoDay(ctx.today) ? (upTo.slice(0, 7) === mk ? +upTo.slice(8, 10) : 0) : has ? dom : dom - 1);
+    stand.push(`${MONTH_NAME[ctx.today.getUTCMonth()]} so far: sales ${inr(mtd)} in ${days} day${days === 1 ? '' : 's'}` +
+      (days >= 7 ? `, on pace for ${inr(mtd / days * dim)} against your usual ${inr(ctx.avgMonthlySales)}.` : ` (your usual month is ${inr(ctx.avgMonthlySales)}).`));
   }
 
   const yday = isoDay(new Date(ctx.today.getTime() - DAY));
@@ -486,12 +494,12 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   if (dueLine('Due to suppliers', dueOut)) week.push(dueLine('Due to suppliers', dueOut));
   const reg = regularOut(ctx, fc, 0, 6);
   if (reg.length) week.push('Usually goes out: ' + reg.slice(0, 3).map((r) => `${r.what} ${inr(r.amount)} around the ${ordinal(r.when.getUTCDate())}`).join(', ') + '.');
-  const g = fc && fc.drivers && fc.drivers.gst_next;
-  if (g && g.amount > 0) {
-    const left = Math.round((Date.parse(g.date) - ctx.today.getTime()) / DAY);
-    if (left >= 0 && left <= 20) week.push(`GST for ${MON[+g.month.slice(5, 7) - 1]}: about ${inr(g.amount)}, due ${E.dayStr(new Date(g.date))} (${left} day${left === 1 ? '' : 's'}).`);
+  // The same figure as the GST point (booksEngine.gstDue): the books' estimate less what's already been paid.
+  const g = E.gstDue(ctx);
+  if (g && g.left_to_pay >= 1000 && g.days_left >= 0 && g.days_left <= 20) {
+    week.push(`GST for ${MON[+g.month.slice(5, 7) - 1]}: about ${inr(g.left_to_pay)}${g.paid ? ' still to pay' : ''}, due ${E.dayStr(g.due)} (${g.days_left} day${g.days_left === 1 ? '' : 's'}).`);
   }
-  if (fc && fc.daily && fc.daily.close && fc.daily.close.length >= 7) {
+  if (!halfSynced(snap) && fc && fc.daily && fc.daily.close && fc.daily.close.length >= 7) {
     const c7 = fc.daily.close[6], lo = fc.daily.low[6], hi = fc.daily.high[6];
     week.push(`Cash in 7 days: likely ${inr(c7)}` + (lo != null && hi != null && hi > lo ? ` (${inr(lo)} to ${inr(hi)})` : '') + '.');
     const two = fc.daily.close.slice(0, 14);
@@ -499,13 +507,13 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
     if (minV < 0 && snap.cash != null && snap.cash >= 0) week.push(`Heads up: on these patterns cash dips below zero around ${E.dayStr(new Date(ctx.today.getTime() + at * DAY))}, about ${inr(-minV)} short, so that would come from the overdraft.`);
   }
 
-  const wk = weekReview(ctx, snap);
+  const wk = weekReview(ctx, snap, opt.hist);
   const pts = points.length
     ? `*${points.length === 1 ? 'One thing that needs you' : points.length + ' things that need you'}*\n\n` + points.map((x, i) => pointBlock(x, i, 'morning')).join('\n\n')
     : '*Needs you today*\nNothing new. Everything I flagged earlier is either sorted or not due for another look yet.';
   const worth = insight ? `*Worth knowing*\n${insight.title}` : null;
-  const replies = points.length > 1 ? `Reply ${points.map((_, i) => i + 1).join(', ').replace(/, (\d)$/, ' or $1')} for more on a point` : points.length ? 'Reply 1 for more' : 'Ask me anything about your books';
-  const foot = `${replies}, or ask me anything. I'll check back this evening on what moved. Reply STOP ALERTS to pause these.`;
+  const replies = points.length > 1 ? `Reply ${points.map((_, i) => i + 1).join(', ').replace(/, (\d)$/, ' or $1')} for more on a point, or ask me anything` : points.length ? 'Reply 1 for more, or ask me anything' : 'Ask me anything about your books';
+  const foot = `${replies}. I'll check back this evening on what moved. Reply STOP ALERTS to pause these.`;
   const text = fit([head, stand.length > 1 ? stand.join('\n') : null, wk, ySec, week.length > 1 ? week.join('\n') : null, pts, worth], foot);
   const headline = points.length
     ? (points.length === 1 ? 'One thing in your books needs you today: ' : `${points.length} things in your books need you today. The biggest: `) + points[0].title
@@ -517,17 +525,17 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
  * Mondays: last week (Mon-Sun) against the week before, and the biggest moves. Late money against a week ago
  * comes from the morning snapshots kept in snap.hist.
  */
-function weekReview(ctx, snap) {
+function weekReview(ctx, snap, hist) {
   if (ctx.today.getUTCDay() !== 1) return null;
   const daysOf = (from) => Array.from({ length: 7 }, (_, i) => isoDay(new Date(ctx.today.getTime() - (from - i) * DAY)));
   const last = movement(ctx, daysOf(7)), before = movement(ctx, daysOf(14));
   if (!last.in_total && !last.out_total && !last.invoices) return null;
   const cmp = (a, b) => b > 0 ? ` (week before ${inr(b)}) ${arrow(a, b)}` : '';
   const lines = ['*Last week*',
-    `Collected ${inr(last.in_by.reduce((s, [, v]) => s + v, 0))}${cmp(last.in_by.reduce((s, [, v]) => s + v, 0), before.in_by.reduce((s, [, v]) => s + v, 0))}`,
+    `Collected ${inr(last.collected)}${cmp(last.collected, before.collected)}`,
     `Sales ${inr(last.sales)}${cmp(last.sales, before.sales)}`,
     `Paid out ${inr(last.out_total)}${cmp(last.out_total, before.out_total)}`];
-  const wkAgo = ((snap.hist || []).find((h) => h.day === isoDay(new Date(ctx.today.getTime() - 7 * DAY))));
+  const wkAgo = ((snap.hist || hist || []).find((h) => h.day === isoDay(new Date(ctx.today.getTime() - 7 * DAY))));
   if (wkAgo && wkAgo.recv_late30 != null) {
     const d = snap.recv_late30 - wkAgo.recv_late30;
     lines.push(`Late money ${inr(snap.recv_late30)}, ${Math.abs(d) < threshold(ctx) ? 'about the same as a week ago' : `${d < 0 ? 'down' : 'up'} ${inr(Math.abs(d))} on a week ago`}.`);
@@ -540,8 +548,17 @@ function weekReview(ctx, snap) {
 function partyMoves(ctx, before, now, sinceDay) {
   const cur = owedByParty(ctx);
   const t = threshold(ctx);
-  const recBy = new Map();
-  for (const r of ctx.rows) if (r.kind === 'receipt' && r.party && r.day >= sinceDay) recBy.set(norm(r.party), (recBy.get(norm(r.party)) || 0) + r.total);
+  // Receipts that weren't in the books at the earlier snapshot, whatever date they carry, each customer on them.
+  const recBy = new Map(), had = new Set(((before && before.seen) || []).concat((before && before.seen_receipts) || []));
+  const yday = ctx.today.getTime() - DAY, old = ctx.today.getTime() - 14 * DAY, at = before && before.day ? Date.parse(before.day) : ctx.today.getTime();
+  for (const r of ctx.rows) {
+    if (!(r.moved > 0)) continue;
+    const t0 = r.dt.getTime();
+    const isNew = !(before && before.seen && r.guid) ? r.day >= sinceDay
+      : had.has(r.guid) ? false : t0 >= Math.max(yday, at - DAY) || (before.seen_receipts ? r.kind === 'receipt' && t0 >= old : false);
+    if (!isNew) continue;
+    for (const l of r.lines) if (l.bucket === 'debtor' && l.amount > 0) recBy.set(norm(l.ledger), (recBy.get(norm(l.ledger)) || 0) + l.amount);
+  }
   const out = [];
   // A balance that fell while its entries stayed put is a sync still catching up, not a credit note (16 Nov 2026:
   // "Bafna Surgical's balance fell ₹19.7 L with no receipt entered" was a payment whose receipt hadn't arrived).
@@ -556,6 +573,14 @@ function partyMoves(ctx, before, now, sinceDay) {
     out.push({ key: k, name: p[0], before: p[1], now: nowOwed, drop, paid: paid >= drop * 0.5 ? paid : 0, late30Now: cur.has(k) ? cur.get(k).late30 : 0 });
   }
   return out.sort((a, b) => b.drop - a.drop);
+}
+
+/** The biggest payment to the same party or account in the two months before today (0 when there was none). */
+function paidBefore(ctx, e) {
+  const from = ctx.today.getTime() - 62 * DAY, to = ctx.today.getTime() - DAY, k = norm(e.party || e.ledger);
+  let max = 0;
+  for (const x of cashFlow.cashEvents(ctx, ctx.rows.filter((r) => r.dt.getTime() >= from && r.dt.getTime() < to), OWN)) if (x.amount < 0 && norm(x.party || x.ledger) === k) max = Math.max(max, -x.amount);
+  return max;
 }
 
 /** "point 2 this morning" when a customer was one of the morning's points. */
@@ -642,7 +667,7 @@ function pulse(ctx, fc, snap, last, morningSnap, deadlines, o) {
   }
   const usual = usualDay(ctx);
   const td = movement(ctx, [today]);
-  const custIn = td.in_by.reduce((s, [, v]) => s + v, 0);
+  const custIn = td.collected;
   if (usual && usual.collected >= t && custIn >= usual.collected) { const l = say('collect_usual', `✅ ${inr(custIn)} collected so far today, already more than a usual full day (${inr(usual.collected)}).`); if (l) good.push(l); }
   if (usual && usual.sales >= t && td.sales >= usual.sales) { const l = say('sales_usual', `✅ Sales today ${inr(td.sales)}, already past a usual full day (${inr(usual.sales)}).`); if (l) good.push(l); }
   const watch = new Map(((ms && ms.watchlist) || []).map((w) => [norm(w.party), w]));
@@ -678,10 +703,10 @@ function pulse(ctx, fc, snap, last, morningSnap, deadlines, o) {
     if (l) bad.push(l);
   }
   const usualLedgers = new Set(((fc && fc.drivers && fc.drivers.recurring) || []).map((x) => norm(x.ledger)));
-  for (const e of cashFlow.cashEvents(ctx, newRows)) {
-    if (e.amount >= 0 || e.category === 'transfers_loans' || -e.amount < 2 * t || usualLedgers.has(norm(e.ledger))) continue;
+  for (const e of cashFlow.cashEvents(ctx, newRows, OWN)) {
+    if (e.amount >= 0 || e.category === 'transfers_loans' || -e.amount < 2 * t || usualLedgers.has(norm(e.ledger)) || -e.amount <= 1.5 * paidBefore(ctx, e)) continue;
     const who = e.party ? nice(e.party) : e.ledger;
-    const l = say('bigout:' + norm(who) + ':' + Math.round(-e.amount), `⚠️ ${inr(-e.amount)} went out to ${who}. It isn't one of your usual monthly payments.`);
+    const l = say('bigout:' + norm(who) + ':' + Math.round(-e.amount), `⚠️ ${inr(-e.amount)} went out to ${who}. ${paidBefore(ctx, e) ? 'It\'s bigger than they usually get.' : 'You haven\'t paid them in the last two months.'}`);
     if (l) bad.push(l);
   }
   if (since && snap.borrowed != null && since.borrowed != null && snap.borrowed - since.borrowed >= 2 * t) {
@@ -759,7 +784,7 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
   else if (halfSynced(snap)) day.push(HALF_SYNC_LINE(ctx));
   const usual = usualDay(ctx);
   if (usual) {
-    const custIn = m.in_by.reduce((s, [, v]) => s + v, 0);
+    const custIn = m.collected;
     const vs = [`Collected ${inr(custIn)} (usual ${inr(usual.collected)}) ${arrow(custIn, usual.collected)}`,
       `Sales ${inr(m.sales)} (usual ${inr(usual.sales)}) ${arrow(m.sales, usual.sales)}`,
       `Paid out ${inr(m.out_total)} (usual ${inr(usual.out)}) ${arrow(m.out_total, usual.out)}`];
@@ -772,6 +797,7 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
   let open = 0;
   const liveByKey = new Map((live || []).map((x) => [x.key, x]));
   const moves = ms ? new Map(partyMoves(ctx, ms, snap, today).map((p) => [p.key, p])) : new Map();
+  const cur = owedByParty(ctx);
   const promiseFor = (party) => (promises || []).find((p) => norm(p.party) === norm(party));
   ((ms && ms.points) || []).forEach((p, i) => {
     if (!FOLLOW_UP_KINDS.has(p.kind)) return;
@@ -786,6 +812,15 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
       if (mv.now >= 1 && now) open++;
       return;
     }
+    // Off the list isn't the same as paid: a small receipt or a new ranking takes a customer off it too.
+    const owes = pk && RECEIVABLE_KINDS.has(p.kind) && cur.has(pk) ? Math.round(cur.get(pk).owed) : 0;
+    if (!now && owes >= 1000) {
+      const was = ms.parties[pk] ? ms.parties[pk][1] : owes, got = was - owes;
+      open++;
+      fu.push(`${n} ⏳ ${name}: ${got >= 1000 ? `${inr(got)} came off today; ` : ''}${inr(owes)} still open.`);
+      return;
+    }
+    if (!now && p.kind === 'gst_due') { fu.push(`${n} ✅ GST: paid in ${SRC(ctx)}.`); return; }
     if (!now) { fu.push(`${n} ✅ ${name ? name + ': ' : ''}sorted. ${p.kind === 'stale' ? SRC(ctx) + ' is syncing again.' : 'It no longer shows in the books.'}`); return; }
     open++;
     if (p.kind === 'stale') { fu.push(`${n} ⏳ ${SRC(ctx)} still hasn't synced. Everything above is from before that.`); return; }
@@ -793,6 +828,7 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
     if (pk) {
       const pr = promiseFor(p.party);
       const bal = ms.parties[pk];
+      if (p.kind === 'short_paid') { fu.push(`${n} ⏳ ${name}: no change today` + (bal ? `; ${inr(bal[1])} still open` : '') + '.'); return; }
       fu.push(`${n} ⏳ ${name}: nothing in yet` + (bal ? `; ${inr(bal[1])} still open` : '') + '.' +
         (pr ? ` They promised ${inr(pr.amount)} by ${E.dayStr(new Date(pr.date))}.` : ' Did you reach them? Tell me what they said and I\'ll keep track.'));
       return;
@@ -807,8 +843,8 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
   if (dueLine('Due to suppliers', dOut)) tm.push(dueLine('Due to suppliers', dOut));
   const reg = regularOut(ctx, fc, 1, 1);
   if (reg.length) tm.push('Usually goes out: ' + reg.slice(0, 3).map((r) => `${r.what} ${inr(r.amount)}`).join(', ') + '.');
-  const g = fc && fc.drivers && fc.drivers.gst_next;
-  if (g && g.amount > 0 && Math.round((Date.parse(g.date) - ctx.today.getTime()) / DAY) === 1) tm.push(`GST due: about ${inr(g.amount)}.`);
+  const g = E.gstDue(ctx);
+  if (g && g.left_to_pay >= 1000 && g.days_left === 1) tm.push(`GST due: about ${inr(g.left_to_pay)}.`);
 
   const newOne = (fresh || []).slice(0, 1);
   const sections = [head, day.join('\n'),
@@ -819,7 +855,7 @@ function evening(ctx, fc, snap, morningSnap, live, fresh, promises, o) {
   const moneyMoved = m.in_total > 0 || m.out_total > 0 || m.invoices > 0;
   const send = moneyMoved || fu.length > 0 || newOne.length > 0 || tm.length > 1;
   const reason = send ? undefined : 'Nothing happened today and nothing is due tomorrow.';
-  const headline = 'Evening wrap: ' + (m.in_total ? `${inr(m.in_total)} came in today` : 'no money in from customers today') +
+  const headline = 'Evening wrap: ' + (m.in_total ? `${inr(m.in_total)} came in today` : 'no money in today') +
     (fu.length ? `; ${open} of this morning's ${fu.length} point${fu.length === 1 ? ' is' : 's are'} still open.` : '.');
   return { text: fit(sections, foot), headline, send, open, reason };
 }

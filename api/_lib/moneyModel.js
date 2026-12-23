@@ -269,10 +269,11 @@ async function loadTally(accountId, dir) {
     if (dir === 'recv' && ctx.billTie && (ctx.billTie.trimmed.parties || ctx.billTie.added.parties)) Object.assign(out, { basis: 'bills_tied_to_ledgers', tie: ctx.billTie });
     return out;
   }
-  // Books couldn't be read: Tally's bill list as stored.
+  // Books couldn't be read: Tally's bill list as stored, and said so (reminders wait: a paid bill may still be on it).
   const { bills, truncated } = await loadTallyBills(accountId);
   const want = dir === 'recv' ? 'receivable' : 'payable';
   return {
+    basis: 'bills_not_checked',
     rows: bills.filter((b) => b.direction === want && !b.advance)
       .map((b) => ({ party: b.party_name || 'Unknown', amount: Math.abs(num(b.closing_balance)), due: b.due_date || null, ref: b.bill_ref || null, src: 'tally' }))
       .filter((r) => r.amount > 0),

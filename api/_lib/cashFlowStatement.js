@@ -256,12 +256,14 @@ function statement(ctx, columns, opts) {
     const opening = eq.at(prevDay(c.from)), closing = eq.at(c.to);
     const owner = shape(OWNER, i, acc[i].owner), accountant = shape(ACCOUNTANT, i, acc[i].acct);
     const ownerNet = owner.reduce((t, s) => t + s.total, 0), acctNet = accountant.reduce((t, s) => t + s.total, 0);
+    // Before rounding: a dozen rounded lines can miss the bank by a rupee or two with nothing wrong.
+    const ownerNetRaw = Object.values(acc[i].owner).reduce((t, v) => t + v, 0);
     return {
       key: c.key, label: c.label, from: c.from, to: c.to, partial: !!c.partial,
       opening: r0(opening), closing: r0(closing), change: r0(closing - opening),
       owner, accountant, owner_net: r0(ownerNet), accountant_net: r0(acctNet),
       // What the walk says moved minus what the lines explain: entries whose debits and credits don't agree.
-      unexplained: r0(closing - opening - ownerNet),
+      unexplained: r0(closing - opening - ownerNetRaw),
       unbalanced_entries: acc[i].unbalancedCount,
       made_up_of: odAsCash ? { bank_and_cash: r0(bank.at(c.to)), overdraft_owed: r0(-odS.at(c.to)) } : null
     };

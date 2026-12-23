@@ -285,7 +285,7 @@ function tallyInputCandidates(){
   const out = {};
   const put = (k, val) => { const n = Number(val); if(isFinite(n)) out[k] = n; };
   const cash = tallyCashBalance();
-  if(cash && cash.total > 0) put('cash', cash.total);
+  if(cash && cash.total !== 0) put('cash', cash.total);
   put('recvTotal', b.receivable_total);
   // 90+ has to be derived — Tally gives per-bill overdue_days, not buckets.
   // Server-side totals cover every bill; b.items is only the first 100 rows.

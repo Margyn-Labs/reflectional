@@ -127,7 +127,7 @@ function renderLedgerFacts(){
   if(typeof mgMoneyGroups === 'function'){
     const R = mgMoneyGroups('recv'), P = mgMoneyGroups('pay');
     recvTotal = R.reduce((t, g) => t + g.amount, 0); payTotal = P.reduce((t, g) => t + g.amount, 0);
-    overdue = [...R, ...P].reduce((t, g) => t + ((g.by[g.primary] || {}).rows || []).filter(r => r.days !== null && r.days < 0).length, 0);
+    overdue = [...R, ...P].reduce((t, g) => t + ((g.by[g.primary] || {}).rows || []).filter(r => r.days !== null && r.days < 0 && (!r.kind || r.kind === 'trade')).length, 0);
   } else {
     recvTotal = ledgerAggregates().recvTotal;
     payTotal = payables.reduce((s,p) => s + Number(p.amount), 0);

@@ -95,7 +95,7 @@ function tallyCompleteness(book, ctx, opts) {
   const add = (reason, type, n) => { const e = excluded.find((x) => x.reason === reason && x.type === type); if (e) e.count += n; else excluded.push({ reason, type, count: n }); };
   const seen = new Set();
   let dup = 0, noDate = 0, noEntries = 0;
-  const todayKey = now.toISOString().slice(0, 10);
+  const todayKey = new Date(now.getTime() + 5.5 * 3600000).toISOString().slice(0, 10);   // India's date: before 5:30 am UTC is still yesterday
   for (const v of vouchersRaw) {
     const g = v && v.tally_guid ? 'g:' + v.tally_guid : null;
     if (g && seen.has(g)) { dup++; continue; }

@@ -208,8 +208,11 @@ function templateParams(items, { company, firstName }) {
   return [String(firstName || shortCompany(company)).slice(0, 60), points.slice(0, 900)];
 }
 /** Template parameters from a message's one-line headline (no new lines allowed in parameters). */
+/** A cut must not leave an amount without its unit ("₹13.8…" for ₹13.8 L): drop the amount it fell on. */
+const whole = (t) => t.replace(/[\s,;:(]*-?₹[\d.,]*$/, '');
 function headlineParams(headline, { company, firstName }, max) {
-  return [String(firstName || shortCompany(company)).slice(0, 60), String(headline || '').replace(/\s+/g, ' ').slice(0, max || 300)];
+  const h = String(headline || '').replace(/\s+/g, ' ').trim(), n = max || 300;
+  return [String(firstName || shortCompany(company)).slice(0, 60), h.length <= n ? h : whole(h.slice(0, n - 1).replace(/\s+\S*$/, '')) + '…'];
 }
 /**
  * The numbers in one template (WHATSAPP_TEMPLATE_UPDATE, Utility, 8 Oct 2026), so a closed chat still gets the
@@ -231,7 +234,7 @@ const UPDATE_BUCKETS = [
   { re: /need|new thing|points|not moving/i, empty: 'nothing new since the last update' }
 ];
 function updateParams(msg, { company, firstName, slot, now }) {
-  const clip = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length <= n ? x : x.slice(0, n - 1).replace(/[\s,;:.]+\S*$/, '') + '…'; };
+  const clip = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length <= n ? x : whole(x.slice(0, n - 1).replace(/[\s,;:.]+\S*$/, '')) + '…'; };
   const secs = [];
   for (const p of String(msg.text || '').split(/\n{2,}/)) {
     const lines = p.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -401,7 +404,7 @@ function buildMessage(slot, ctx, fc, list, deep, state, snaps, snap, mode, o, ex
   const picked = brief.mix(choose(points, state, 'morning', o.now, chooseMode, { max: 12 }));
   const insight = choose(deep, state, 'morning', o.now, chooseMode, { max: 1 })[0] || null;
   const prev = snaps.morning && snaps.morning.day !== snap.day ? snaps.morning : (snaps.morning && snaps.morning.prev) || null;
-  return { msg: brief.morning(ctx, fc, snap, prev, picked, insight, words), sentItems: picked.concat(insight ? [insight] : []), points: picked };
+  return { msg: brief.morning(ctx, fc, snap, prev, picked, insight, Object.assign({ hist: snaps.morning && snaps.morning.hist }, words)), sentItems: picked.concat(insight ? [insight] : []), points: picked };
 }
 
 /**

@@ -918,7 +918,8 @@ function computeAnalytics(input) {
 
   // ----- monthly P&L rows -----
   const monthKeys = Object.keys(months).sort();
-  const currentMonth = monthKey(asOf);
+  // The month the books have reached: when the last sync was in November, November isn't a closed month on 2 December.
+  const currentMonth = monthKey(dataEnd);
   const pnl = monthKeys.map((k) => {
     const m = months[k];
     const net_sales = m.sales - m.sales_returns;

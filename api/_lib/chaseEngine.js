@@ -294,14 +294,14 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 /** Best-effort natural-language date parse. Returns 'YYYY-MM-DD' or null. */
 function parsePromiseDate(text, now) {
   const t = String(text || '').toLowerCase();
-  const base = now ? new Date(now) : new Date();
+  const base = new Date((now ? new Date(now) : new Date()).getTime() + 5.5 * 3600000);   // the day in India
   const today = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate()));
 
   const add = (days) => { const d = new Date(today); d.setUTCDate(d.getUTCDate() + days); return isoDate(d); };
 
   if (/\btoday\b|\btonight\b|\bright now\b|\bwithin the hour\b/.test(t)) return add(0);
+  if (/\bday after (?:tomorrow|tmrw)\b|\bparso[n]?\b/.test(t)) return add(2);
   if (/\btomorrow\b|\btmrw\b|\bnext day\b/.test(t)) return add(1);
-  if (/\bday after tomorrow\b/.test(t)) return add(2);
 
   let m = t.match(/\bin (\d{1,2}) (day|days|week|weeks)\b/);
   if (m) return add(Number(m[1]) * (/week/.test(m[2]) ? 7 : 1));
@@ -370,7 +370,9 @@ function parsePromiseDate(text, now) {
 
 /** Pull a rupee amount out of "paid 45,000" / "₹45000" / "Rs. 45k". */
 function parseAmount(text) {
-  const t = String(text || '');
+  // A payment reference, a phone number or a date isn't an amount.
+  const t = String(text || '').replace(/\b(?:utr|ref(?:erence)?|txn|transaction|cheque|chq|neft|rtgs|imps|inv(?:oice)?|bill)\b[\s.:#no-]*[a-z]*\d[\w\/-]*/gi, ' ')
+    .replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' ').replace(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+20\d\d\b/gi, ' ').replace(/\b\d{9,}\b/g, ' ');
   let m = t.match(/(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|l|cr|crore)?/i) ||
           t.match(/\b([\d,]{4,}(?:\.\d+)?)\s*(k|lakh|lac|l|cr|crore)?\b/i);
   if (!m) return null;
@@ -561,6 +563,8 @@ function stableChaseId(src, key) {
  *   openIds also holds manual entries that sit under a connector customer, so their older chase
  *   targets are not mistaken for paid.
  */
+/** Labels Margyn or Tally gives an amount with no invoice of its own: never quoted to a customer as an invoice number. */
+const NOT_A_BILL = /^\(?(unspecified|carried from last year|from entries|on account|opening( balance)?)\)?$/i;
 function chaseItemsFromPosition(groups) {
   const items = [], openIds = new Set();
   for (const g of groups || []) {
@@ -577,16 +581,19 @@ function chaseItemsFromPosition(groups) {
       }
       continue;
     }
-    const byDue = rows.slice().sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')));
-    const refs = byDue.map((r) => r.ref).filter((x) => x && x !== '(unspecified)');
+    // Something late: ask for the late part. "₹10 L, 90 days overdue" for a balance with one late bill of ₹1 L isn't true.
+    const late = rows.filter((r) => r.days != null && r.days < 0);
+    const ask = late.length ? late : rows;
+    const byDue = ask.slice().sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')));
+    const refs = byDue.map((r) => r.ref).filter((x) => x && !NOT_A_BILL.test(x));
     const id = stableChaseId(src, g.key);
     openIds.add(id);
     items.push({
       receivable_id: id,
       party: g.party,
-      amount: Math.round(rows.reduce((t, r) => t + (Number(r.amount) || 0), 0) * 100) / 100,
+      amount: Math.round(ask.reduce((t, r) => t + (Number(r.amount) || 0), 0) * 100) / 100,
       due: (byDue.find((r) => r.due) || {}).due || null,
-      ref: refs.length ? refs[0] + (rows.length > 1 ? ` + ${rows.length - 1} more` : '') : null,
+      ref: refs.length ? refs[0] + (ask.length > 1 ? ` + ${ask.length - 1} more` : '') : null,
       src, key: g.key
     });
   }

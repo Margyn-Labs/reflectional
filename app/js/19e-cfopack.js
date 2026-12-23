@@ -45,7 +45,11 @@ function mgPackDefaultMonth(){
 function mgPackCurrent(){ const m = mgPackMonths(); return mgPackMonth && m.includes(mgPackMonth) ? mgPackMonth : mgPackDefaultMonth(); }
 function mgPackSnap(k){
   const snap = (snapshots || []).find(s => mgMonthKey(s.created_at) === k);   // snapshots are newest first
-  if(snap) return snap;
+  if(snap){
+    // GST for this month from the books: a reading's own is the month before it.
+    const b = typeof mgMar !== 'undefined' && mgMar && (mgMar.gst_estimate || []).find(x => x.month === k);
+    return b ? Object.assign({}, snap, { gst_payable:Math.max(0, Number(b.net_payable_estimate) || 0) }) : snap;
+  }
   if(!mgPackBookMonths().includes(k)) return null;
   // No reading saved that month: the month's figures straight from the books. Nothing is guessed: figures the books
   // don't give for a past date (receivables then, Pulse Score) are left empty and the pack shows "—".
@@ -250,7 +254,8 @@ function mgPackDoc(k){
   const pay = mgMoneyGroups('pay');
   const payRows = [];
   pay.forEach(g => g.by[g.primary].rows.forEach(r => payRows.push(Object.assign({ party:g.party }, r))));
-  const pOver = payRows.filter(r => r.days !== null && r.days < 0).reduce((t, r) => t + r.amount, 0);
+  const trade = r => !r.kind || r.kind === 'trade';   // commission, salaries and family balances are owed, never overdue
+  const pOver = payRows.filter(r => trade(r) && r.days !== null && r.days < 0).reduce((t, r) => t + r.amount, 0);
   const p7 = payRows.filter(r => r.days !== null && r.days >= 0 && r.days <= 7).reduce((t, r) => t + r.amount, 0);
   const p30 = payRows.filter(r => r.days !== null && r.days > 7 && r.days <= 30).reduce((t, r) => t + r.amount, 0);
   const soon = payRows.filter(r => r.days === null || r.days <= 30).sort((a, b) => (a.days ?? -999) - (b.days ?? -999)).slice(0, 10);

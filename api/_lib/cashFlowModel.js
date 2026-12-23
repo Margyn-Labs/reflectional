@@ -65,7 +65,11 @@ const CATEGORY_LABEL = {
 
 /** "GST PAID" and the like are GST whichever group they sit in (often Provisions): as a transfer, the forecast never saw the GST go out. */
 const isGst = (l) => A.GST_NAME.test(l.ledger || '') && !A.NOT_GST.test(l.ledger || '') && !A.PL_BUCKETS.includes(l.bucket) && l.bucket !== 'debtor' && l.bucket !== 'creditor';
-const categoryOf = (l) => (!l ? 'other' : isGst(l) ? 'tax' : CATEGORY_OF[l.bucket] || 'other');
+/** Wages, PF and expenses first booked as payable, then paid: running costs, though the account sits under Current Liabilities or Provisions. */
+const DUES = /\b(salar(?:y|ies)|wages?|bonus|stipend|remuneration|provident|p\.?f\.?|e\.?p\.?f\.?|e\.?s\.?i\.?c?|gratuity|professional\s+tax|audit\s+fees?|rent|electricity|expenses?)\b/i;
+const isDues = (l) => l.bucket === 'balance_sheet' && DUES.test(l.ledger || '') && !/advance|deposit|prepaid|receivable|loan/i.test(l.ledger || '');
+const TAX_DUES = /\bt\.?[dc]\.?s\b|income\s*tax|advance\s*tax/i;
+const categoryOf = (l) => (!l ? 'other' : isGst(l) || (l.bucket === 'balance_sheet' && TAX_DUES.test(l.ledger || '')) ? 'tax' : isDues(l) ? 'running_costs' : CATEGORY_OF[l.bucket] || 'other');
 /** One event per entry that moved money in or out of the bank: { ms, day, amount (+in/−out), category, ledger, party }. */
 /**
  * Is this line the business's own cash? Bank, cash and a sweep deposit (booksEngine.moneyByRow), the accounts
@@ -942,6 +946,7 @@ function build(ctx, o) {
   if (check.supplier_miss) notes.push(check.supplier_method === 'pace'
     ? `Supplier payments follow your recent weekly pace: on your last ${check.runs} weeks that predicted them better than bill-by-bill timing.`
     : `Supplier payments follow each supplier’s open bills and how quickly you usually pay them: on your last ${check.runs} weeks that predicted them better than a weekly average.`);
+  if (fc.weeks.length > 8) notes.push('Weeks 9 to 13 go further out than any past forecast could be checked, so read them as a direction, not a figure.');
   notes.push('Loan drawdowns, overdraft movements and transfers are left out unless they repeat monthly or are already entered for a later date.');
   return { version: 2, ...fc, history: hist ? hist.weeks : [], receivables_today: hist ? hist.receivables_today : null, payables_today: hist ? hist.payables_today : null,
     self_check: check, notes, accuracy: accuracyFromRuns(opts.pastRuns || [], (ctx.analytics.cash_history || {}).points || [], loanMoves(ctx, fc)) };
