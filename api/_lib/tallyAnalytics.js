@@ -390,8 +390,9 @@ function deletedInTally(led, rows, sg) {
   let twins = null;
   const isTwin = (i) => { if (!twins) { twins = new Map(); lines.forEach((m, j) => twins.set(sig(j), (twins.get(sig(j)) || 0) + 1)); } return twins.get(sig(i)) > 1; };
   const likelier = (i, j) => {
-    const a = String(rows[i][0].synced_at || ''), b = String(rows[j][0].synced_at || '');
-    if (a !== b && a && b) return a < b;
+    // One full read takes several minutes, so entries stamped within two hours of each other came together.
+    const gapMs = Date.parse(rows[i][0].synced_at || '') - Date.parse(rows[j][0].synced_at || '');
+    if (Math.abs(gapMs) > 2 * 3600000) return gapMs < 0;
     if (isTwin(i) !== isTwin(j)) return isTwin(i);
     return dayOf(i) > dayOf(j);
   };
@@ -712,6 +713,8 @@ function bridgeLine(b, monthLabel) {
  * lines: [{ ledger, amount (debit negative), bucket }]; kind: sales | credit_note | purchase | debit_note | anything else.
  */
 const NOT_GST = /\b(tds|tcs|income\s*tax|advance\s*tax|professional\s*tax|p\s*tax|provident|p\.?f\.?|esic?|e\.s\.i\.?c?)\b/i;
+const TAX_INTEREST = /\b(tds|tcs|gst|income\s*tax|professional\s*tax)\b/i;   // interest on a late tax payment, not on borrowing
+const GST_NAME = /\b(gst|cgst|sgst|igst|utgst|rcm)\b/i;
 const GST_IN = /\b(input|itc|inward)\b/i, GST_OUT = /\b(output|outward)\b/i, GST_BUY = /\b(pur|purch\w*)\b/i, GST_SELL = /\bsales?\b/i;
 const tradeKind = (t) => (isCreditNote(t) ? 'credit_note' : isDebitNote(t) ? 'debit_note' : isSalesType(t) ? 'sales' : isPurchaseType(t) ? 'purchase' : null);
 const TRADE_KIND = { sales: 'out', credit_note: 'out', purchase: 'in', debit_note: 'in' };
@@ -1008,7 +1011,11 @@ function computeAnalytics(input) {
   // ----- cash: Tally's balance when it gave one, otherwise derived from vouchers -----
   // Sweep deposits count: the bank moves that money back into the current account on its own.
   const isSweep = (l) => /sweep/i.test(String(l.name || '')) && /deposit/i.test(String(l.parent || ''));
-  const cashLedgers = ledgers.filter((l) => ['bank', 'cash'].includes(cls(l.name).bucket) || isSweep(l));
+  // An overdrawn "HDFC OD A/C" kept under Bank Accounts is borrowing (booksEngine.isBorrowing lists it there), so it
+  // isn't also negative cash. In credit it is money in the bank.
+  const isOdBank = (l) => /\b(o\.?\s?d|overdraft|cash\s*credit)\b/i.test(String(l.name || '') + ' ' + String(l.parent || '')) && !/advance|\(\s*asset|\basset\b/i.test(String(l.parent || ''));
+  const heldNow = (l) => (l.closing_balance != null ? debitPositive(l.closing_balance) : l.opening_balance != null ? debitPositive(l.opening_balance) - (ledgerMove.get(nameKey(l.name)) || 0) : null);
+  const cashLedgers = ledgers.filter((l) => isSweep(l) || cls(l.name).bucket === 'cash' || (cls(l.name).bucket === 'bank' && !(isOdBank(l) && heldNow(l) != null && heldNow(l) < 0)));
   // A derived balance needs a known opening balance. With neither a closing nor an
   // opening balance from Tally there is nothing honest to show, so cash is unavailable.
   let cashTotal = 0, cashDerived = 0, cashUnresolved = 0;
@@ -1815,7 +1822,7 @@ function assemblyCosts(vouchers) {
 
 module.exports = {
   bridgeLine,
-  computeAnalytics, gstOf, NOT_GST, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
+  computeAnalytics, gstOf, NOT_GST, GST_NAME, TAX_INTEREST, asOfToday, deletedInTally, renamedInTally, priorClassifier, balancePeriod, applyTiedReceivables, invoiceGaps, stockRoll, classifyLedgers, nameKey, dedupe, bucketFromParent, guessBucket, PL_BUCKETS,
   // shared with booksEngine.js so a question answered in chat counts exactly the way the Margin page does
   partyRolesFromVouchers, impliedEntry, assemblyCosts, parseDate, monthKey, normParty,
   isNonAccounting, isCreditNote, isDebitNote, isSalesType, isPurchaseType, IMPLIED_SALES, IMPLIED_PURCHASES

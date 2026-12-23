@@ -219,4 +219,35 @@ function partyGaps(ctx, direction) {
   return { tied, gaps };
 }
 
-module.exports = { shownVsLedger, tieReceivables, partyGaps, rescueMisSigned };
+/**
+ * What is owed both ways, in analytics.working_capital, from the same figures every page shows: customers' bills
+ * lined up with their ledgers, suppliers rebuilt from theirs where Tally doesn't keep their bills, money paid ahead
+ * from the customer ledgers in credit. Days to get paid and each customer's row follow. This used to be done for the
+ * Margin page only, so chat and WhatsApp quoted a longer "days to get paid" than the page did (23 Dec 2026).
+ * Safe to run twice on the same analytics.
+ */
+function tieWorkingCapital(ctx) {
+  const out = ctx.analytics;
+  const wc = out && out.working_capital;
+  if (!wc) return;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  if (wc.suppliers_tracked_billwise === false) {
+    if (ctx._supOpen === undefined) ctx._supOpen = CF.supplierOpenItems(ctx);
+    const led = ctx._supOpen;
+    if (wc.payables_billwise === undefined) wc.payables_billwise = wc.payables;
+    Object.assign(wc, { payables: led.total, supplier_advances: led.advances, payables_basis: 'supplier_ledgers' });
+  }
+  const t = ctx.billTie;
+  if (t && (t.trimmed.parties || t.added.parties)) {
+    const recvB = ctx.bills.filter((b) => b.direction !== 'payable' && !b.advance);
+    const sum = (xs) => xs.reduce((a, b) => a + Math.abs(num(b.closing_balance)), 0);
+    if (wc.receivables_billwise === undefined) wc.receivables_billwise = wc.receivables;
+    Object.assign(wc, { receivables: r2(sum(recvB)), receivables_overdue: r2(sum(recvB.filter((b) => num(b.overdue_days) > 0))), receivables_basis: 'bills_tied_to_ledgers', bill_tie: t });
+    require('./tallyAnalytics').applyTiedReceivables(out, recvB);
+  }
+  let adv = 0, known = 0;
+  for (const p of CF.partyBalancesToday(ctx).values()) { if (p.bucket !== 'debtor' || p.balance == null) continue; known++; if (p.balance < -0.5) adv += -p.balance; }
+  if (known) { if (wc.customer_advances_billwise === undefined) wc.customer_advances_billwise = wc.customer_advances; wc.customer_advances = r2(adv); }
+}
+
+module.exports = { tieWorkingCapital, shownVsLedger, tieReceivables, partyGaps, rescueMisSigned };

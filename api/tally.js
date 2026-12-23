@@ -43,7 +43,7 @@ const {
   selectRows
 } = require('./_lib/supabaseRest');
 const { track } = require('./_lib/track');
-const { computeAnalytics, asOfToday, applyTiedReceivables, PL_BUCKETS, nameKey: taNameKey } = require('./_lib/tallyAnalytics');
+const { computeAnalytics, asOfToday, PL_BUCKETS, nameKey: taNameKey } = require('./_lib/tallyAnalytics');
 const { calibrateBills } = require('./_lib/tallyBills');
 const { classifyLedgersWithAI } = require('./_lib/tallyAiClassify');
 const { archiveRaw, pagedAll, loadTallyBook, bookKey, readSaved, writeSaved } = require('./_lib/tallyData');
@@ -508,34 +508,12 @@ async function handleAnalytics(req, res) {
   // and today's run kept so tomorrow's can be graded (forecastStore.js). Never blocks the page.
   let forecast_v2 = null, ctxB = null;
   try { ctxB = prepareBooks(book, { analytics: out }); } catch (e) { console.error('[tally] prepare failed:', e.message); }
-  // Suppliers Tally doesn't keep bill by bill: what you owe is each supplier's balance rebuilt from the entries
-  // (cashFlowModel.supplierOpenItems), the same figure the Payables page shows, not the few stray bills Tally has.
+  // What is owed both ways, days to get paid and each customer's row were tied to the ledgers while preparing the
+  // books (billTieOut.tieWorkingCapital), the same for this page, chat and WhatsApp.
   const wc = out.working_capital || {};
-  if (ctxB && wc.suppliers_tracked_billwise === false) {
-    try {
-      const led = cashFlow.supplierOpenItems(ctxB);
-      Object.assign(wc, { payables_billwise: wc.payables, payables: led.total, supplier_advances: led.advances, payables_basis: 'supplier_ledgers' });
-    } catch (e) { console.error('[tally] supplier ledgers failed:', e.message); }
-  }
-  // Customers: owed = their bills lined up with their ledger balances (billTieOut.js), the same list Receivables shows.
   if (ctxB && ctxB.billTie && (ctxB.billTie.trimmed.parties || ctxB.billTie.added.parties)) {
-    const recvB = ctxB.bills.filter((b) => b.direction !== 'payable' && !b.advance);
-    const tot = recvB.reduce((a, b) => a + Math.abs(Number(b.closing_balance) || 0), 0);
-    const od = recvB.filter((b) => Number(b.overdue_days) > 0).reduce((a, b) => a + Math.abs(Number(b.closing_balance) || 0), 0);
-    Object.assign(wc, { receivables_billwise: wc.receivables, receivables: Math.round(tot * 100) / 100, receivables_overdue: Math.round(od * 100) / 100, receivables_basis: 'bills_tied_to_ledgers', bill_tie: ctxB.billTie });
-    // Days to get paid, the cost of waiting and each customer's row follow the same figure as the card.
-    try { applyTiedReceivables(out, recvB); } catch (e) { console.error('[tally] tied receivables failed:', e.message); }
     const t = ctxB.billTie;
     out.quality.reasons.push(`What customers owe follows their ledger balances: ${t.trimmed.parties ? `₹${t.trimmed.amount.toLocaleString('en-IN')} of bills for ${t.trimmed.parties} customers is already paid by their ledgers (not knocked off in Tally)` : ''}${t.trimmed.parties && t.added.parties ? '; ' : ''}${t.added.parties ? `₹${t.added.amount.toLocaleString('en-IN')} owed by ${t.added.parties} customers isn't split into bills in Tally, so it is taken from their entries` : ''}.`);
-  }
-  // Money customers have paid ahead: the customer ledgers that stand in credit today (Tally's own balances),
-  // not the few bills Tally happens to mark as advances.
-  if (ctxB) {
-    try {
-      let adv = 0, known = 0;
-      for (const p of cashFlow.partyBalancesToday(ctxB).values()) { if (p.bucket !== 'debtor' || p.balance == null) continue; known++; if (p.balance < -0.5) adv += -p.balance; }
-      if (known) Object.assign(wc, { customer_advances_billwise: wc.customer_advances, customer_advances: Math.round(adv * 100) / 100 });
-    } catch (e) { console.error('[tally] customer advances failed:', e.message); }
   }
   // Each customer and supplier as shown, against that party's own ledger in Tally (billTieOut.shownVsLedger).
   if (ctxB) {

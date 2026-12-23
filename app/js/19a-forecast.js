@@ -252,7 +252,7 @@ function mgForecastHowPanel(f){
   const track = tbl('mgFcTrack', [['Forecast made on'], ['Customers, expected (₹)', 1], ['Customers, paid (₹)', 1], ['Cash, 4 weeks on: off by (₹)', 1]],
     (sc.checks || []).map(c => [escapeHtml(mgFcDay(c.as_of)), mgNum(c.predicted_customer_in), mgNum(c.actual_customer_in), mgNum(c.cash_error)]));
   const graded = (v.accuracy || []).filter(a => a.horizon_days === 28);
-  const cust = tbl('mgFcCust', [['Customer'], ['Owed at start of today (₹)', 1], ['Expected in 13 weeks (₹)', 1], ['Usually pays in']],
+  const cust = tbl('mgFcCust', [['Customer'], ['Owed now (₹)', 1], ['Expected in 13 weeks (₹)', 1], ['Usually pays in']],
     (dr.customers || []).map(c => [escapeHtml(c.party), mgNum(c.open), mgNum(c.expected_13w), escapeHtml((c.habit_days != null ? c.habit_days + ' days' : '—') + (c.own_history ? '' : ' (everyone’s pattern)'))]));
   const rec = tbl('mgFcRec', [['Paid every month'], ['About (₹)', 1], ['Around day']], (dr.recurring || []).map(r => [escapeHtml(r.ledger), mgNum(r.amount), String(r.day_of_month)]));
   const ahead = tbl('mgFcAhead', [['Entered for'], ['Amount (₹)', 1], ['Account']], (dr.known_ahead || []).map(k => [escapeHtml(mgFcDay(k.date)), mgNum(Math.abs(k.amount)), escapeHtml(k.ledger || '')]));

@@ -45,7 +45,7 @@ const DEP = /depreciation|amorti[sz]/i;
 /** Interest the business pays. "Interest on OD" filed under income is still a cost; interest earned on deposits isn't. */
 function isInterestCost(name) {
   const n = String(name || '');
-  return /\binterest\b/i.test(n) && !/(received|receivable|earned|income|\bon\s*(f\.?\s?d|fixed|deposit|sweep|saving|investment))|\bf\.?d\b/i.test(n);
+  return /\binterest\b/i.test(n) && !A.TAX_INTEREST.test(n) && !/(received|receivable|earned|income|\bon\s*(f\.?\s?d|fixed|deposit|sweep|saving|investment))|\bf\.?d\b/i.test(n);
 }
 const isSweep = (l) => /sweep/i.test(String(l.name || '')) && /deposit/i.test(String(l.parent || ''));
 const isOdName = (s) => /\b(o\.?\s?d|o\.?c\.?c|overdraft|cash\s*credit|c\.?c\.?\s*a\/?c)\b/i.test(String(s || ''));
@@ -102,6 +102,8 @@ function lineKey(S, ctx, l, loanKind) {
   if (/advances?/.test(t)) return 'advances';
   if (/secured\s*loans?|unsecured\s*loans?|loans?\s*\(?\s*liabilit|borrowings?/.test(t)) return 'loans';
   if (/capital|reserves?|surplus|drawings?|partners?|proprietor|retained|profit\s*&?\s*loss/.test(t)) return 'capital';
+  // "GST PAID" / "GST PAYABLE" kept under Provisions or Current Liabilities is still GST.
+  if (A.GST_NAME.test(l.ledger) && !A.NOT_GST.test(l.ledger) && /current|provisions?|duties|payable|outstanding|receivable/.test(t)) return 'tax';
   if (/current\s*liabilit|provisions?|duties|payable|outstanding/.test(t)) return 'other_payables';
   if (/current\s*assets?|prepaid|receivable/.test(t)) return 'other_assets';
   return 'unsorted';
@@ -399,6 +401,8 @@ function borrowing(ctx, opts) {
     }
     const a = shape(l.name, l.parent, kind, s, flows, limits[nk(l.name)]);
     if (Math.abs(a.owed_today) < 1 && Math.abs(a.peak.owed) < 1 && !a.paid_in && !a.paid_out) continue;
+    // Never owed anything this year (money paid into a loan account that borrowed nothing): not borrowing.
+    if (a.peak.owed < 1 && a.owed_today < 1) continue;
     // EMIs and other repayments already entered for later dates.
     a.upcoming = (ctx.future || []).filter((v) => v && !v.is_cancelled).map((v) => {
       const e = (Array.isArray(v.entries) ? v.entries : []).find((x) => x && x.ledger && nk(x.ledger) === nk(l.name));
@@ -417,7 +421,7 @@ function borrowing(ctx, opts) {
   if (accounts.length) {
     const n = accounts[0].series.owed.length;
     const owed = new Array(n).fill(0);
-    for (const a of accounts) a.series.owed.forEach((v, i) => { owed[i] += v; });
+    for (const a of accounts) a.series.owed.forEach((v, i) => { owed[i] += Math.max(0, v); });
     let peak = -Infinity, peakAt = 0;
     owed.forEach((v, i) => { if (v > peak) { peak = v; peakAt = i; } });
     const avg = owed.reduce((t, v) => t + v, 0) / n;
