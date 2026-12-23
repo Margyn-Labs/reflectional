@@ -399,7 +399,8 @@ function tallyOwedNow(b){
   const rows = side => side.groups.filter(g => g.primary === 'tally').flatMap(g => (g.by.tally && g.by.tally.rows) || []);
   const sum = r => r.reduce((t, x) => t + (Number(x.amount) || 0), 0);
   const recv = rows(P.receivables), pay = rows(P.payables);
-  return { recv:sum(recv), pay:sum(pay), overdue:sum(recv.concat(pay).filter(x => x.days != null && x.days < 0)) };
+  return { recv:sum(recv), pay:sum(pay), overdue:sum(recv.concat(pay).filter(x => x.days != null && x.days < 0)),
+    late:recv.concat(pay).filter(x => x.days != null && x.days < 0).length };
 }
 function renderTallyTab(){
   const notConn = document.getElementById('tallyNotConnected');
@@ -471,10 +472,12 @@ function renderTallyTab(){
     '<div class="dscroll"><table class="dtable"><colgroup><col><col style="width:88px"><col style="width:104px"></colgroup>' +
     '<thead><tr><th>Party</th><th>Type</th><th class="num">Amount</th></tr></thead><tbody>' +
     bills.map((x, i) => {
-      const meta = (x.overdue_days != null && x.overdue_days > 0)
+      // No credit period in Tally: how old the bill is. Receivables says which are late (api/_lib/usualPay.js).
+      const noTerm = x.direction !== 'payable' && x.bill_date && x.due_date === x.bill_date;
+      const meta = noTerm ? 'dated ' + fmtDate(x.bill_date) + ', no credit period' : (x.overdue_days != null && x.overdue_days > 0)
         ? (x.overdue_days + ' days overdue')
         : (x.due_date ? ('due ' + fmtDate(x.due_date)) : '');
-      const late = (x.overdue_days != null && x.overdue_days > 0) ? ' late' : '';
+      const late = (!noTerm && x.overdue_days != null && x.overdue_days > 0) ? ' late' : '';
       const tag = x.direction === 'payable' ? '<span class="lr-tag warn">Payable</span>' : '<span class="lr-tag ok">Receivable</span>';
       return '<tr data-row data-bill-idx="' + i + '">' +
         '<td><div class="dt-main">' + escapeHtml(x.party_name || 'Unknown') + '</div>' +
@@ -488,8 +491,8 @@ function renderTallyTab(){
     row.addEventListener('click', () => openTallyRowDetail('Bill', x.party_name || 'Unknown', x.amount, [
       x.bill_ref ? ['Reference', x.bill_ref] : null,
       x.direction ? ['Type', x.direction === 'payable' ? 'Payable' : 'Receivable'] : null,
-      x.due_date ? ['Due', fmtDate(x.due_date)] : null,
-      (x.overdue_days != null && x.overdue_days > 0) ? ['Overdue by', x.overdue_days + ' days'] : null
+      x.due_date ? (x.direction !== 'payable' && x.due_date === x.bill_date ? ['Dated', fmtDate(x.bill_date) + ' (no credit period in Tally)'] : ['Due', fmtDate(x.due_date)]) : null,
+      (x.overdue_days != null && !(x.direction !== 'payable' && x.due_date === x.bill_date) && x.overdue_days != null && x.overdue_days > 0) ? ['Overdue by', x.overdue_days + ' days'] : null
     ]));
   });
 
@@ -557,7 +560,9 @@ function renderTallyTab(){
 
   // nav badge: overdue bill count, folded into the single Books badge
   // The server counts every overdue bill; items is only the first 100 (older servers: count those).
-  tallyOverdueCount = b.overdue_count != null ? Number(b.overdue_count) || 0 : (b.items || []).filter(x => x.overdue_days != null && x.overdue_days > 0).length;
+  // The Receivables and Payables pages' own list when it has loaded, so the badge and the pages agree.
+  const lateNow = tallyOwedNow(b).late;
+  tallyOverdueCount = lateNow != null ? lateNow : b.overdue_count != null ? Number(b.overdue_count) || 0 : (b.items || []).filter(x => x.overdue_days != null && x.overdue_days > 0).length;
   renderBooksBadge();
 }
 /* ============================================================

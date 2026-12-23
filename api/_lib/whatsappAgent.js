@@ -769,7 +769,7 @@ async function toolGetTally(ctx) {
   for (const b of bills) {
     const v = Math.abs(Number(b.closing_balance) || 0);
     if (b.direction === 'payable') pay += v; else recv += v;
-    if ((b.overdue_days || 0) > 0) overdue += v;
+    if (b.direction === 'payable' && (b.overdue_days || 0) > 0) overdue += v;
   }
   const byType = {};
   let sales30 = 0, receipts30 = 0;

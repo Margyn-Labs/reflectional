@@ -93,7 +93,7 @@ function ltPartyTimeline(g, dir){
   const same = n => { try { return normPartyName(n) === key; } catch(e){ return false; } };
   const add = (at, mark, who, text, tone) => { if(at) ev.push({ at, mark, who, text, tone }); };
   // what each app says is open
-  g.sources.forEach(s => (g.by[s].rows || []).forEach(r => { if(r.due) add(r.due, s, MG_SRC_NAME[s] || s, (dir === 'recv' ? 'Invoice ' : 'Bill ') + (r.ref || '') + ' for ' + fmtINR(r.amount, 'tile') + (r.days != null && r.days < 0 ? ' was due' : ' is due'), r.days != null && r.days < 0 ? 'neg' : ''); }));
+  g.sources.forEach(s => (g.by[s].rows || []).forEach(r => { if(r.due) add(r.due, s, MG_SRC_NAME[s] || s, (dir === 'recv' ? 'Invoice ' : 'Bill ') + (r.ref || '') + ' for ' + fmtINR(r.amount, 'tile') + (r.usual != null ? (r.days != null && r.days < 0 ? ' would usually have been paid' : ' would usually be paid') : r.days != null && r.days < 0 ? ' was due' : ' is due'), r.days != null && r.days < 0 ? 'neg' : ''); }));
   // people and Margyn changing the ledger
   ((typeof ledgerEvents !== 'undefined' && ledgerEvents) || []).filter(e => same(e.party_name)).forEach(e =>
     add(e.created_at, e.channel === 'agent' ? 'margyn' : 'person', e.actor_name || (e.channel === 'agent' ? 'Margyn' : 'Someone'),

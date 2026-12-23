@@ -282,11 +282,12 @@ function tieWorkingCapital(ctx) {
     Object.assign(wc, { payables: pay, payables_basis: 'bills_tied_to_ledgers' });
   }
   const t = ctx.billTie;
-  if (t && (t.trimmed.parties || t.added.parties)) {
+  const tied = t && (t.trimmed.parties || t.added.parties);
+  if (tied || ctx.bills.some((b) => b.usual_days != null)) {
     const recvB = ctx.bills.filter((b) => b.direction !== 'payable' && !b.advance);
     const sum = (xs) => xs.reduce((a, b) => a + Math.abs(num(b.closing_balance)), 0);
     if (wc.receivables_billwise === undefined) wc.receivables_billwise = wc.receivables;
-    Object.assign(wc, { receivables: r2(sum(recvB)), receivables_overdue: r2(sum(recvB.filter((b) => num(b.overdue_days) > 0))), receivables_basis: 'bills_tied_to_ledgers', bill_tie: t });
+    Object.assign(wc, { receivables: r2(sum(recvB)), receivables_overdue: r2(sum(recvB.filter((b) => num(b.overdue_days) > 0))), ...(tied ? { receivables_basis: 'bills_tied_to_ledgers', bill_tie: t } : {}) });
     require('./tallyAnalytics').applyTiedReceivables(out, recvB);
   }
   let adv = 0, known = 0;

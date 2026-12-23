@@ -1211,6 +1211,8 @@ async function syncChaseQueueAllSources(userId, config) {
 
   const now = new Date();
   for (const r of items) {
+    // No agreed due date (usualPay.js): `due` decides when to start, and is never saved as a date to quote.
+    const agreed = r.usual ? null : r.due || null;
     const k = normPartyName(r.party);
     const phone = phoneByName.get(k) || '';
     const t = targetByRecv.get(r.receivable_id);
@@ -1220,7 +1222,7 @@ async function syncChaseQueueAllSources(userId, config) {
       const patch = {};
       if (r.src !== 'manual') {
         if (Math.abs((Number(t.amount) || 0) - r.amount) >= 1) patch.amount = r.amount;
-        if ((t.due_date || null) !== (r.due || null)) patch.due_date = r.due || null;
+        if ((t.due_date || null) !== agreed) patch.due_date = agreed;
         if ((t.invoice_ref || null) !== (r.ref || null)) patch.invoice_ref = r.ref || null;
       }
       if (!t.contact_phone && phone) {
@@ -1240,6 +1242,8 @@ async function syncChaseQueueAllSources(userId, config) {
 
     const od = chase.daysOverdue(r.due, now);
     const overdue = od !== null ? od > 0 : false;
+    // Nobody is reminded ahead of a date that was never agreed.
+    if (r.usual && !(od >= Math.max(1, Math.min(...(c.days_after_due.length ? c.days_after_due : [1]))))) continue;
     if (c.auto_include === 'overdue_only' && !overdue) {
       // still create it if a pre-due chase is configured and due soon
       const preDue = (c.days_before_due || []).some((d) => od !== null && od >= -Math.abs(d) && od <= 0);
@@ -1248,7 +1252,7 @@ async function syncChaseQueueAllSources(userId, config) {
 
     if (!phone) { skipped_no_phone++; }
 
-    const firstAt = chase.nextChaseAt(r.due, 0, c, null);
+    const firstAt = chase.nextChaseAt(agreed, 0, c, null);
     try {
       await insertRows('whatsapp_chase_targets', [{
         user_id: userId,
@@ -1257,7 +1261,7 @@ async function syncChaseQueueAllSources(userId, config) {
         party_name: r.party || 'Customer',
         contact_phone: phone,
         amount: Number(r.amount) || 0,
-        due_date: r.due || null,
+        due_date: agreed,
         invoice_ref: r.ref || null,
         state: 'active',
         current_tier: 'pre_due',
