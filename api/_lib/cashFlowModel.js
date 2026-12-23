@@ -164,6 +164,7 @@ function positionHistory(ctx) {
   const pts = (((ctx.analytics || {}).cash_history) || {}).points || [];
   if (!pts.length) return null;
   let recvToday = 0, payToday = 0;
+  const owedBy = new Map(), partyDay = new Map();
   const booksOnly = /^(zoho|odoo)$/.test(String((ctx.book && ctx.book.source) || ''));
   if (booksOnly) {
     // Zoho Books / Odoo: customer and supplier accounts carry no balance, their open invoices and bills are what is
@@ -174,12 +175,14 @@ function positionHistory(ctx) {
       if (b.direction === 'payable') payToday += amt; else recvToday += amt;
     }
   } else {
-    const bal = partyBalancesToday(ctx);
-    for (const x of bal.values()) { if (x.balance == null) continue; if (x.bucket === 'debtor') recvToday += x.balance; else payToday += -x.balance; }
+    // Party by party: an advance you gave one supplier doesn't make you owe the others less. Netting them showed
+    // suppliers owed ₹40 L less here than on every other page (23 Dec 2026).
+    for (const [k, x] of partyBalancesToday(ctx)) { if (x.balance == null) continue; const v = x.bucket === 'debtor' ? x.balance : -x.balance; owedBy.set(k, { debtor: x.bucket === 'debtor', v }); if (v > 0) { if (x.bucket === 'debtor') recvToday += v; else payToday += v; } }
   }
   const recvMove = new Map(), payMove = new Map(), salesDay = new Map();
   for (const r of ctx.rows) {
     for (const l of r.lines) {
+      if (owedBy.has(keyOf(l.ledger))) { if (!partyDay.has(r.day)) partyDay.set(r.day, []); partyDay.get(r.day).push([keyOf(l.ledger), l.amount]); }
       if (l.bucket === 'debtor') recvMove.set(r.day, (recvMove.get(r.day) || 0) - l.amount);
       if (l.bucket === 'creditor') payMove.set(r.day, (payMove.get(r.day) || 0) + l.amount);
     }
@@ -191,6 +194,14 @@ function positionHistory(ctx) {
   const byDay = new Map();
   for (let i = days.length - 1; i >= 0; i--) {
     byDay.set(days[i], { recv, pay });
+    if (!booksOnly) {
+      for (const [k, a] of partyDay.get(days[i]) || []) {
+        const p = owedBy.get(k), was = Math.max(0, p.v);
+        p.v += p.debtor ? a : -a;   // back to the balance before this entry
+        if (p.debtor) recv += Math.max(0, p.v) - was; else pay += Math.max(0, p.v) - was;
+      }
+      continue;
+    }
     recv -= recvMove.get(days[i]) || 0;
     pay -= payMove.get(days[i]) || 0;
   }
@@ -209,9 +220,9 @@ function positionHistory(ctx) {
       days_to_collect: spanDays >= 60 && sales90 > 0 ? Math.round(b.recv / (sales90 / (booksOnly ? Math.min(90, spanDays) : spanDays))) : null });   // Tally unchanged
   }
   // Zoho Books / Odoo: this week's days to collect is Margin's own "Days to get paid" (it reads to the last entry,
-  // this walks to today, so they rounded 239 against 240, 1 Nov 2026). Tally unchanged.
+  // this walks to today, so they rounded 239 against 240, 1 Nov 2026).
   const mDso = num(((ctx.analytics || {}).working_capital || {}).dso_days);
-  if (booksOnly && weekly.length && mDso > 0) weekly[0].days_to_collect = Math.round(mDso);
+  if (weekly.length && mDso > 0) weekly[0].days_to_collect = Math.round(mDso);
   return { weeks: weekly.reverse(), receivables_today: r0(recvToday), payables_today: r0(payToday) };
 }
 

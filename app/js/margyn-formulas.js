@@ -120,7 +120,7 @@
       what: 'What you make on each item.',
       formula: 'Margin per unit = average selling price − average purchase cost. Margin % = margin ÷ selling price. For kits you assemble, cost = the cost of their parts from Manufacturing Journals.',
       inputs: [],
-      notes: ['A unit mix-up (bought by the box, sold by the piece) shows as a huge or negative margin; Margyn flags those.'],
+      notes: ['It compares items on purchase cost only. Freight, other direct costs and items with no known cost are left out, so it reads higher than the business\'s gross margin.', 'A unit mix-up (bought by the box, sold by the piece) shows as a huge or negative margin; Margyn flags those.'],
       code: 'booksEngine.js products', page: 'margin'
     },
     receivables: {
@@ -144,7 +144,7 @@
       what: 'GST due for the month.',
       formula: 'From Tally: last closed month\'s output tax (GST on sales) − input tax credit (GST on purchases), from the duty ledgers, never below zero (a credit carries forward). Due around the 20th.',
       inputs: ['gstPayable'],
-      notes: ['An estimate from your books until the GST portal connection lands; the filed return is the real number.'],
+      notes: ['Only entries that charge GST on a sale or claim it on a purchase or cost count. Month-end adjustment entries and the payment itself only move the tax, so they are left out.', 'What has gone out as GST since the month began is taken off before it is shown as still due.', 'If no GST is charged on sales in the books, Margyn says so instead of showing an amount.', 'An estimate from your books until the GST portal connection lands; the filed return is the real number.'],
       code: '15-scoring.js tallyInputCandidates; tallyAnalytics.js gst_estimate', page: 'gst'
     },
     forecast: {

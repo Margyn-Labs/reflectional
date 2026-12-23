@@ -84,6 +84,16 @@ part('What is owed is one figure everywhere', () => {
   check('days to get paid uses that same ₹18 L', near(w.dso_days, 1800000 / w.billed_90d * 90, 0.1), [w.dso_days, w.billed_90d]);
 });
 
+part('Week by week: the same totals as the other pages', () => {
+  const b = biz({ Bank: -5000000 });
+  for (let i = 0; i < 20; i++) { const d = iso(D('2026-05-04') + i * 7 * DAY); sale(b, d, 'Asha', 100000); buy(b, d, 'Mill', 50000); }
+  pay(b, '2026-09-10', 'Loom', 400000);   // an advance to a supplier who has sent nothing yet
+  receipt(b, '2026-09-11', 'Bina', 300000);   // and one from a customer
+  const h = CF.positionHistory(b.ctx()), wk = h.weeks.filter((w) => w.date < '2026-09-10').pop(), n = b.V.filter((v) => v.voucher_type === 'Purchase' && v.date <= wk.date).length;
+  check('suppliers are owed ₹10 L; the advance to another isn\'t taken off', h.payables_today === 1000000 && h.receivables_today === 2000000, [h.payables_today, h.receivables_today]);
+  check('and an earlier week is what was owed then', wk.payables === n * 50000 && wk.receivables === n * 100000, [wk, n]);
+});
+
 part('Borrowing', () => {
   const b = biz({ Bank: -1000000, 'Term Loan': 500000, 'Friend Loan': -5900 });
   b.v('Payment', '2026-08-05', null, [['Interest on Loan', -20000], ['Interest on TDS', -273], ['Bank', 20273]]);

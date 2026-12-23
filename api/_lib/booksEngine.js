@@ -1041,7 +1041,7 @@ function products(ctx, args) {
     whole_business_gross_margin: (() => {
       const y = resolvePeriod('this_fy', ctx.now), p = (ctx.analytics || {}).period;
       const g = p && (p.gross_margin_pct_after_stock != null ? p.gross_margin_pct_after_stock : p.gross_margin_pct_pre_stock);
-      if (g == null || per.label !== y.label || !isTallyBook(ctx)) return undefined;
+      if (g == null || per.label !== y.label) return undefined;
       const rest = total - mv;
       return pctStr(g) + ' this year, with freight and other direct costs' + (rest >= 1 ? ` and the ${inr(rest)} of items with no known cost` : '') + ' counted. Quote this one for how the business earns; the item margin only compares items.';
     })(),

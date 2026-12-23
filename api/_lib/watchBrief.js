@@ -155,6 +155,7 @@ function snapshot(ctx, fc, now, prior) {
     cash, borrowed, tie: tie || undefined,
     recv_total: Math.round([...owed.values()].reduce((s, g) => s + g.owed, 0)),
     recv_late30: Math.round([...owed.values()].reduce((s, g) => s + g.late30, 0)),
+    pay_other: Math.round(E.billRows(ctx, 'payable').filter((b) => b.kind && b.kind !== 'trade').reduce((s, b) => s + b.amount, 0)),
     pay_total: Math.round(pay.reduce((s, b) => s + b.amount, 0)),
     parties, points: [],
     // Entries dated today or yesterday that were already in the books, so the next update can tell what's new.
@@ -470,7 +471,8 @@ function morning(ctx, fc, snap, prev, points, insight, o) {
   else if (halfSynced(snap)) stand.push(HALF_SYNC_LINE(ctx));
   if (snap.recv_total) stand.push(`Customers owe you ${inr(snap.recv_total)}` + (snap.recv_late30 ? `; ${inr(snap.recv_late30)} of it is more than a month late` : '') +
     (prev && prev.recv_total && !halfSynced(snap) && !halfSynced(prev) ? ` (${moved(snap.recv_total, prev.recv_total, dayBefore(prev.day, snap.day), ctx)})` : '') + '.');
-  if (snap.pay_total) stand.push(`You owe suppliers ${inr(snap.pay_total)}.`);
+  // The Payables page counts everyone kept under creditors; say both parts so the two figures meet.
+  if (snap.pay_total) stand.push(`You owe suppliers ${inr(snap.pay_total)}` + (snap.pay_other >= threshold(ctx) ? `, and ${inr(snap.pay_other)} to commission agents, staff or family` : '') + '.');
   const mk = isoDay(ctx.today).slice(0, 7), dom = ctx.today.getUTCDate();
   const mtd = ctx.rows.filter((r) => r.mk === mk && r.dt <= ctx.today).reduce((s, r) => s + r.sales - r.returns, 0);
   if (mtd > 0 && ctx.avgMonthlySales > 0) {
