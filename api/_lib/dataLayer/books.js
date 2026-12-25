@@ -465,15 +465,24 @@ function summarise(book) {
  * with most entries. A book with open invoices but no entries can't make an update, a P&L or a cash figure: on the demo
  * account (12–15 Oct 2026) Zoho Books (0 entries, 1 invoice) synced nightly after the Tally laptop went quiet, won on
  * "most recent", and every WhatsApp update said "No books to read yet" while Tally held the books.
+ *
+ * Two books read within three days of each other are both current, so the fuller one is used, not whichever happened to
+ * sync last (23 Dec 2026: a 7-entry test company synced after 1,000 Zoho entries and the account read ₹5,000 owed instead
+ * of ₹1.31 Cr, and would have switched back at the next Zoho sync). Accounts with one books system are not affected.
  */
+const CURRENT_MS = 3 * 86400000;
 function choosePrimary(books) {
   const usable = books.filter((b) => b && b.connected && ((b.vouchers || []).length || (b.bills || []).length || (b.ledgers || []).length));
   const pool = usable.length ? usable : books.filter((b) => b && b.connected);
   const hasEntries = (b) => ((b.vouchers || []).length ? 1 : 0);
-  return pool.slice().sort((a, b) => hasEntries(b) - hasEntries(a)
-    || (TRUST[b.source] || 0) - (TRUST[a.source] || 0)
-    || (Date.parse(b.lastSync || 0) || 0) - (Date.parse(a.lastSync || 0) || 0)
-    || (b.vouchers || []).length - (a.vouchers || []).length)[0] || null;
+  const at = (b) => Date.parse(b.lastSync || 0) || 0, size = (b) => (b.vouchers || []).length;
+  // Measured from the newest, not pair by pair, so three books can't rank in a circle.
+  const top = pool.filter((b) => hasEntries(b) === Math.max(...pool.map(hasEntries))), newest = Math.max(0, ...top.map(at));
+  const current = (b) => (newest - at(b) <= CURRENT_MS ? 1 : 0);
+  return top.sort((a, b) => (TRUST[b.source] || 0) - (TRUST[a.source] || 0)
+    || current(b) - current(a)
+    || (current(a) ? size(b) - size(a) : 0)
+    || at(b) - at(a) || size(b) - size(a))[0] || null;
 }
 
 // Zoho and Odoo books are kept a few minutes per account, like tallyData does for Tally, so a conversation that asks

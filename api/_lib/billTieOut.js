@@ -271,7 +271,7 @@ function tieWorkingCapital(ctx) {
     const led = ctx._supOpen;
     if (wc.payables_billwise === undefined) wc.payables_billwise = wc.payables;
     Object.assign(wc, { payables: led.total, supplier_advances: led.advances, payables_basis: 'supplier_ledgers' });
-  } else if (ctx.supplierTie && ctx.supplierTie.rebuilt) {
+  } else if ((ctx.supplierTie && ctx.supplierTie.rebuilt) || ctx.billsTurned) {
     if (wc.payables_billwise === undefined) wc.payables_billwise = wc.payables;
     const was = num(wc.payables), pay = r2(ctx.bills.filter((b) => b.direction === 'payable' && !b.advance).reduce((a, b) => a + Math.abs(num(b.closing_balance)), 0));
     if (wc.dpo_days != null && was > 0) {
@@ -283,7 +283,9 @@ function tieWorkingCapital(ctx) {
   }
   const t = ctx.billTie;
   const tied = t && (t.trimmed.parties || t.added.parties);
-  if (tied || ctx.bills.some((b) => b.usual_days != null)) {
+  // billsTurned: bills read on the wrong side were put right (rescueMisSigned). The totals were added up before that, so on
+  // a small set of books the list said ₹5,000 was owed and the total above it said ₹0 (23 Dec 2026).
+  if (tied || ctx.billsTurned || ctx.bills.some((b) => b.usual_days != null)) {
     const recvB = ctx.bills.filter((b) => b.direction !== 'payable' && !b.advance);
     const sum = (xs) => xs.reduce((a, b) => a + Math.abs(num(b.closing_balance)), 0);
     if (wc.receivables_billwise === undefined) wc.receivables_billwise = wc.receivables;
