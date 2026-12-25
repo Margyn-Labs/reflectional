@@ -93,7 +93,9 @@ function owedByParty(ctx) {
  * Tally only: do this read's balances agree with its entries, measured against the last read that agreed?
  * gaps: per ledger (money ledgers and the snapshot's customers), Tally's balance minus opening + entries
  * (booksEngine.ledgerTie). A gap that moved by a threshold or more since the base means a balance changed with no
- * entry to explain it (or an entry arrived before its balance): the sync is still catching up. prior: the newest
+ * entry to explain it (or an entry arrived before its balance): the sync is still catching up. An account whose own
+ * opening plus entries is exactly its balance is never "off": on 24 Dec 2026 a base read mid-sync the evening before
+ * held a day of updates though every account agreed. prior: the newest
  * snapshot kept. The base is the gaps of the last read that agreed; after 36 hours without one, the books are
  * taken as they are (an opening balance edited in Tally changes a gap for good).
  * Returns { gaps, base, base_at, ok, off: [{ name, gap, was }] } or null for other books.
@@ -105,6 +107,7 @@ function tieVerdict(ctx, parties, now, prior) {
   try { tie = E.ledgerTie(ctx); } catch (e) { return null; }
   const byNorm = new Map();
   for (const [name, gap] of tie.all) byNorm.set(norm(name), gap);
+  const proven = new Set([...tie.proven].map(norm));
   const gaps = {}, names = {};
   for (const [name, gap] of tie.money) { gaps['$' + norm(name)] = gap; names['$' + norm(name)] = name; }
   for (const k of Object.keys(parties)) if (byNorm.has(k)) { gaps[k] = byNorm.get(k); names[k] = parties[k][0]; }
@@ -116,7 +119,7 @@ function tieVerdict(ctx, parties, now, prior) {
   const off = [];
   if (base && !(Date.parse(baseAt || '') < at - TIE_BASE_MAX_MS)) {
     for (const k of Object.keys(gaps)) {
-      if (!(k in base)) continue;
+      if (!(k in base) || proven.has(norm(names[k]))) continue;   // the base itself may have been read mid-sync
       const g = gaps[k], was = base[k];
       if (Math.abs(g) >= t && Math.abs(g - was) >= t) off.push({ name: names[k], money: k[0] === '$', gap: g, was });
     }

@@ -104,6 +104,29 @@ console.log('a change that lasts is accepted after 36 hours');
 const late = read(book(history.concat([receipt]), history), new Date(AT('09:00').getTime() + 2 * 86400000), nextHalf.snap);
 check('two days on with no read agreeing, the books are taken as they are', late.snap.tie.ok === true && late.snap.cash != null, late.snap.tie);
 
+console.log('a comparison point read mid-sync does not hold books that agree (24 Dec 2026)');
+{
+  // Last year's entries are held too, so each opening is moved back behind them and the gap is never zero.
+  const lastYear = [v('ly1', '2026-01-10', 'Sales', 'Bafna Surgical', 1500000, 'Sales'), v('ly2', '2026-02-20', 'Receipt', 'Bafna Surgical', 800000, 'HDFC Bank'), v('ly3', '2026-03-05', 'Payment', 'Rent', 150000, 'HDFC Bank')];
+  // Enough other customers for the balances' own period to be read from the books, as in any real file.
+  const small = [1, 2, 3, 4, 5, 6], names = small.map((i) => 'Customer ' + i), extra = [];
+  for (const i of small) { OPEN[names[i - 1]] = -7000 * i; PARENT[names[i - 1]] = 'Sundry Debtors'; extra.push(v('x' + i, '2026-06-15', 'Sales', names[i - 1], 11000 * i, 'Sales')); lastYear.push(v('y' + i, '2026-02-15', 'Sales', names[i - 1], 7000 * i, 'Sales')); }
+  const both = (inTally, synced) => book(extra.concat(inTally), lastYear.concat(extra, synced));
+  // The evening read had the balance before its entry and nothing earlier to compare with, so it became the base.
+  const badBase = read(both(history.concat([receipt]), history), AT('19:00'), null).snap;
+  const at = new Date(AT('07:30').getTime() + 86400000);
+  const good = read(both(history.concat([receipt]), history.concat([receipt])), at, badBase);
+  check('the evening read is out by the late entry, and is the base', badBase.tie.ok === true && Math.abs(badBase.tie.gaps['$hdfc bank'] - good.snap.tie.gaps['$hdfc bank']) === 1970000, [badBase.tie.gaps, good.snap.tie.gaps]);
+  check('last year\'s entries leave a gap that is never zero', good.snap.tie.gaps['$hdfc bank'] !== 0, good.snap.tie.gaps);
+  check('next morning everything agrees: not held, cash is given', good.snap.tie.ok === true && good.snap.cash != null, good.snap.tie);
+  const g = W.morning(good.ctx, null, good.snap, badBase, [], null, {});
+  check('...and the message says bank and cash', /Bank and cash ₹/.test(g.text) && !/don't agree yet/.test(g.text), g.text);
+  const r2 = v('r-nov2', '2026-11-17', 'Receipt', 'Bafna Surgical', 900000, 'HDFC Bank');
+  const broken = read(both(history.concat([receipt, r2]), history.concat([receipt])), new Date(at.getTime() + 3 * 3600000), good.snap);
+  check('a balance that then moves with no entry is still held', W.halfSynced(broken.snap) && broken.snap.cash == null, broken.snap.tie);
+  for (const n of names) { delete OPEN[n]; delete PARENT[n]; }
+}
+
 console.log('other books are unchanged');
 const zb = Object.assign(book(history.concat([receipt]), history), { source: 'zoho' });
 const zs = read(zb, AT('15:00'), ms).snap;

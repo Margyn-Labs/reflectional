@@ -1145,15 +1145,28 @@ function ledgerTie(ctx) {
     || ((an.quality || {}).balances_period || {}).from || isoDay(resolvePeriod('this_fy', ctx.now).from);
   const move = new Map();
   for (const r of ctx.rows) { if (r.day < from) continue; for (const l of r.lines) { const k = nameKey(l.ledger); move.set(k, (move.get(k) || 0) + l.amount); } }
-  const money = [], all = new Map();
+  // An account is proven when Tally's own opening for the balance's period plus the entries since is its balance: nothing
+  // is missing on either side, whatever an earlier read said. Balances Margyn brought forward itself prove nothing.
+  const ours = (ctx.asOfGuard && ctx.asOfGuard.decision) === 'rolled_forward';
+  const money = [], all = new Map(), proven = new Set(), since = new Map();
+  const movedSince = (day) => {
+    if (day === from) return move;
+    if (!since.has(day)) { const m = new Map(); for (const r of ctx.rows) if (r.day >= day) for (const l of r.lines) { const k = nameKey(l.ledger); m.set(k, (m.get(k) || 0) + l.amount); } since.set(day, m); }
+    return since.get(day);
+  };
   for (const l of ctx.ledgers) {
     if (!l || !l.name || l.opening_balance == null || l.closing_balance == null || l.history_only) continue;
+    if (!ours && !l.unsettled) {
+      const own = l.period_opening_balance != null && l.period_from;
+      const open = own ? l.period_opening_balance : l.opening_balance, m = movedSince(own ? String(l.period_from).slice(0, 10) : from);
+      if (Math.abs(debitPos(l.closing_balance) - (debitPos(open) - (m.get(nameKey(l.name)) || 0))) <= 1) proven.add(l.name);
+    }
     const gap = Math.round(debitPos(l.closing_balance) - (debitPos(l.opening_balance) - (move.get(nameKey(l.name)) || 0)));
     all.set(l.name, gap);
     const b = ctx.cls(l.name);
     if (b === 'bank' || b === 'cash' || b === 'bank_od' || isBorrowing(ctx, l) || (/sweep/i.test(l.name) && /deposit/i.test(l.parent || ''))) money.push([l.name, gap]);
   }
-  return { from, money, all };
+  return { from, money, all, proven };
 }
 
 /** Sales this year, and not a rupee of output GST on them: a composition dealer, exempt goods, or GST never booked. */
